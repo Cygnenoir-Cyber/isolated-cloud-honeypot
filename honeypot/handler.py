@@ -110,6 +110,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
+    def log_request(self, code: Any = "-", size: Any = "-") -> None:
+        return
+
     def version_string(self) -> str:
         return self.server.app.cfg.server_header
 
@@ -132,6 +135,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.command = None
         self.request_version = "HTTP/0.9"
         self.raw_requestline = b""
+        self.requestline = ""
         self.resp_status = 0
         self.resp_bytes = 0
         self.body = b""

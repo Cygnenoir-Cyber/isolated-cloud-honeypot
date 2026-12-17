@@ -72,6 +72,11 @@ class Listener(http.server.ThreadingHTTPServer):
         finally:
             self.slots.release()
 
+    def handle_error(self, request, client_address) -> None:  # type: ignore[override]
+        """One line, no traceback with attacker bytes in it."""
+        exc = sys.exc_info()[1]
+        print(f"{self.listener_name}: connection error {type(exc).__name__}", file=sys.stderr)
+
     def finish_request(self, request, client_address) -> None:  # type: ignore[override]
         request.settimeout(SOCKET_TIMEOUT_S)
         self.local.tls = {}
@@ -130,7 +135,9 @@ class LocalSink:
         self.root = root
 
     def __call__(self, key: str, body: bytes) -> None:
-        path = os.path.join(self.root, *key.split("/"))
+        path = os.path.abspath(os.path.join(self.root, *key.split("/")))
+        if os.name == "nt":  # S3 keys are long; lift the Windows MAX_PATH limit
+            path = "\\\\?\\" + path
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as fh:
             fh.write(body)
