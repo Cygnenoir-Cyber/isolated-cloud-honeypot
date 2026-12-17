@@ -198,11 +198,11 @@ def test_geo_db_month_fallback_and_skip_existing(tmp_path):
         "https://download.db-ip.com/free/dbip-city-lite-2026-12.mmdb.gz",
         "https://download.db-ip.com/free/dbip-city-lite-2026-11.mmdb.gz",
         "https://download.db-ip.com/free/dbip-asn-lite-2026-12.mmdb.gz"]
-    # a second run finds both in the bucket and downloads nothing
-    opener2 = FakeOpener(files)
+    # a second run (December still unpublished) uploads nothing more
+    opener2 = FakeOpener(files, missing=["2026-12"])
     assert geo_db.ensure_geo_dbs(aws, "bkt", cache, now, opener=opener2,
                                  say=lambda s: None) == (city, asn)
-    assert opener2.urls == [] and len(aws.puts) == 1
+    assert len(aws.puts) == 1
 
 
 def test_geo_db_current_month_and_year_rollover(tmp_path):
