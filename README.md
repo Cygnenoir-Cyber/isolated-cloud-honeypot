@@ -1,0 +1,236 @@
+# Isolated cloud honeypot
+
+A small, self-contained web honeypot for AWS. One free-tier EC2 instance, in
+its own VPC, on a raw public IPv4 address (port 80 and a self-signed 443),
+that serves a fictional product site and a decoy API, records every request
+in SQLite with client fingerprints, and writes one
+[`cygne.access/1`](schemas/cygne-access-1.json) access log record per request
+to S3. VPC flow logs of all traffic go to the same bucket. The instance can
+reach nothing but its own S3 bucket, so any other outbound attempt in the
+flow logs is itself a finding.
+
+Use it to see what finds a fresh public IP (scanners, brute forcers, AI
+crawlers and agents that sweep raw address space) and to check that your
+detection pipeline picks up a new application under realistic hostile
+traffic.
+
+Everything deploys from this repository with your own AWS credentials. There
+is no SSH, no Session Manager and no dependency on any other platform.
+
+> Running a honeypot invites attacks on purpose. Use a dedicated AWS account
+> or at least a dedicated region, put nothing real on it, and check that
+> your provider's and your organisation's rules allow it.
+
+## What you get
+
+| Piece | What it does |
+|---|---|
+| Public UI | Landing page and API docs of a fictional product (`SiteName`), plus `/login`. |
+| Decoy API | `/api/v1/*`, `/graphql`, `/openapi.json`, `/llms.txt`, `/robots.txt`, `/.env`, `/.git/config`, `/config.json`, `/admin` (Basic auth). Fake secrets are canary strings `HONEYPOT-CANARY-<id>-...-NOT-A-SECRET`; a later request that carries one is tagged `canary=replayed`. |
+| Operator login | `/login` over HTTPS. A random username and a 120 character password, argon2id (64 MiB, t=3), CSRF, per-IP and per-account lockout, one hash check at a time, IP-bound sessions. The page claims "8 to 16 characters" as bait. |
+| Operator console | `/console` (HTTPS, signed in): request counts, top IPs, routes, paths, client classes, JA4 fingerprints, the latest 100 requests. Read-only, everything HTML-escaped, no JavaScript. |
+| SQLite capture | Every request: source IP and port, method, path, query, all headers in order, body size, SHA-256 and the first 2 KiB of the body (never for `/login`), status, latency, JA3, JA4, SNI, ALPN, TLS version, user-agent class. Non-HTTP and failed TLS connections in a second table. |
+| Access logs | `cygne.access/1` gzip files under `cygne-app-logs/AWSLogs/<account>/CloudTrail/<region>/...`, one per minute at most. |
+| Capture export | Every 5 minutes, new SQLite rows as gzip JSON Lines under `captures/<instance-id>/`, so nothing is lost when the instance is replaced. |
+| Flow logs | All traffic, plain text, 600 s aggregation, no Hive or per-hour partitions, 24 fields (see the template). |
+
+Design and reasoning: [docs/design.md](docs/design.md).
+
+## Repository layout
+
+```
+honeypot/                 the app (Python 3.9+, standard library + argon2-cffi)
+cloudformation/           honeypot.yaml: the whole stack, one template
+deploy/                   install.sh and the systemd unit run on the instance,
+                          instance-wheels.lock (pinned argon2 wheels)
+scripts/                  deploy.sh, rotate-password.sh, destroy.sh,
+                          build_bundle.py, make_credential.py, run_local.py
+schemas/                  cygne.access/1 JSON schemas (record and file)
+tests/                    pytest suite
+docs/design.md            design decisions
+```
+
+## Requirements
+
+On the machine you deploy from:
+
+* AWS CLI v2, with credentials for the target account (admin or equivalent:
+  the stack creates a VPC, IAM roles, an S3 bucket, an instance and
+  optionally a Lambda function).
+* Python 3.9 or newer with `argon2-cffi` (`pip install argon2-cffi`) and pip.
+  The deploy script downloads the instance's wheels from PyPI and checks
+  their SHA-256 against `deploy/instance-wheels.lock`.
+* Bash (Linux, macOS, WSL or Git Bash on Windows).
+
+## Deploy
+
+```bash
+scripts/deploy.sh --stack honeypot --region eu-north-1
+```
+
+What happens:
+
+1. The stack is created without an instance: VPC, subnet, internet gateway,
+   S3 gateway endpoint, security group, flow log, bucket
+   `honeypot-logs-<account>-<region>`, instance role.
+2. A credential is generated on your machine. The username and password are
+   printed **once**; put them in a password manager. Use
+   `--password-file PATH` to write them to a 0600 file instead. Only the
+   username and the argon2id hash are uploaded, to
+   `operator/credential-<time>-<random>.json`, which nobody but the instance
+   role may read.
+3. The release bundle (app, installer, wheels) is built reproducibly and
+   uploaded to `releases/<sha256>.tar.gz`.
+4. The stack is updated with the release key, its SHA-256 and the credential
+   key. The instance boots, fetches both through the S3 endpoint, checks the
+   bundle hash, installs and starts.
+
+After 3 to 5 minutes, open the `OperatorConsoleUrl` output
+(`https://<public ip>/login`), accept the self-signed certificate and sign
+in.
+
+### Parameters
+
+`deploy.sh` flags map to template parameters. Omitted flags keep the stack's
+current value (or the default on the first run).
+
+| Flag | Parameter | Default | Meaning |
+|---|---|---|---|
+| `--region` | (stack region) | required | Where to run. Pick a region nothing else of yours uses. |
+| `--log-destination` | `LogDestination` | `regional` | `regional`, `central` or `both`. |
+| `--central-bucket` | `CentralBucketName` | | Central CloudTrail bucket in another account. |
+| `--central-region` | `CentralBucketRegion` | | Region of that bucket and its trail. |
+| `--central-account` | `CentralAccountId` | | 12-digit account of that trail. |
+| `--central-kms-key` | `CentralKmsKeyArn` | | The bucket's default KMS key, if it uses SSE-KMS. |
+| `--instance-type` | `InstanceType` | `t3.micro` | `t2.micro`, `t3.micro`, `t3.small`, `t4g.micro`, `t4g.small` (t4g switches to the arm64 AMI). |
+| `--site-name` | `SiteName` | `Acme Data Exchange` | Fictional product name on the UI. |
+| `--target` | `AppTarget` | `honeypot` | `target` of every access log record. |
+| `--env` | `AppEnv` | `prod` | `env` of every access log record. |
+| `--bucket-prefix` | `BucketNamePrefix` | `honeypot-logs` | Bucket name is `<prefix>-<account>-<region>`. |
+| `--retention-days` | `LogRetentionDays` | `90` | Expiry for flow logs, access logs and captures. |
+| `--log-readers` | `LogReaderPrincipalArns` | | Principals (for example a SIEM's reader role) allowed to read the regional logs. |
+| | `S3PrefixListId` | looked up | The region's S3 managed prefix list, used for the egress rule. |
+| | `VpcCidr`, `SubnetCidr`, `AzIndex` | `10.42.0.0/24`, `10.42.0.0/25`, `0` | Network layout. |
+
+### Switching central logging on
+
+Start regional only. When you want a central platform to see the traffic:
+
+```bash
+scripts/deploy.sh --stack honeypot --region eu-north-1 \
+  --log-destination both \
+  --central-bucket <central-cloudtrail-bucket> \
+  --central-region <its region> \
+  --central-account <its 12-digit account id> \
+  --central-kms-key <its default KMS key ARN, if any>
+```
+
+The instance never writes across accounts. It puts central-stamped files in
+`outbox/central/` of its own bucket; a small Lambda function in the stack
+(outside the VPC) checks each file and copies it to
+`s3://<central bucket>/cygne-app-logs/AWSLogs/<account>/CloudTrail/<region>/...`
+with `bucket-owner-full-control`. Its role, stack output
+**`CentralWriterRoleArn`**, has exactly `s3:PutObject` on
+`<central bucket>/cygne-app-logs/AWSLogs/*` and `kms:GenerateDataKey` on the
+given key (through S3 only).
+
+The owner of the central bucket must allow that role to write: give them the
+`CentralWriterRoleArn` value. For a Cygne MSS platform, that ARN goes in the
+`AppLogWriterPrincipalArns` parameter of its CloudTrail stack, which grants
+both the bucket and the key side.
+
+The central copy is optional; the regional bucket keeps working either way.
+`--log-destination central` stops the regional `cygne-app-logs/` copy.
+
+## Administer
+
+There is no shell access by design. Every change replaces the instance:
+
+| Task | Command |
+|---|---|
+| Ship new app code | `scripts/deploy.sh --stack honeypot --region eu-north-1` |
+| Rotate the operator password | `scripts/rotate-password.sh --stack honeypot --region eu-north-1` |
+| Fresh instance, nothing changed | `scripts/deploy.sh --stack honeypot --region eu-north-1 --replace` |
+| Change any setting | `scripts/deploy.sh ... --<flag> <value>` |
+| Remove everything but the bucket | `scripts/destroy.sh --stack honeypot --region eu-north-1` |
+
+The public IP changes on every replacement. SQLite on the old instance is
+gone, but its rows were exported to `captures/` every 5 minutes and on
+shutdown.
+
+Where the data is:
+
+```
+s3://honeypot-logs-<account>-<region>/
+  AWSLogs/<account>/vpcflowlogs/<region>/YYYY/MM/DD/...   VPC flow logs
+  cygne-app-logs/AWSLogs/<account>/CloudTrail/<region>/... access logs
+  captures/<instance-id>/YYYY/MM/DD/*.jsonl.gz             full SQLite rows
+  releases/, operator/                                     bundles, credentials
+```
+
+To read the instance's boot log without shell access, use the EC2 console's
+"Get system log" or `aws ec2 get-console-output --instance-id <id>`.
+
+## Costs
+
+Built to stay inside the AWS free tier for a new account: one t3.micro or
+t2.micro (750 hours a month), 8 GB gp3, the public IPv4 address (750 hours
+a month in the free tier, then about USD 3.60 a month), S3 storage and
+requests, the gateway endpoint (free), flow logs to S3 (log delivery
+charges apply beyond the free tier), and, with central on, a Lambda function
+well within the free invocations. CPU credits are set to `standard` so a
+busy instance slows down instead of billing extra. Check current pricing for
+your region.
+
+## Run it locally
+
+No AWS needed. Requires the `openssl` CLI.
+
+```bash
+pip install -r requirements-dev.txt
+python scripts/run_local.py --reset
+```
+
+It listens on `http://127.0.0.1:8080` and `https://127.0.0.1:8443`, writes
+the would-be S3 objects under `local-run/out/`, keeps SQLite in
+`local-run/captures.db`, and puts a throwaway operator password in
+`local-run/operator-password.txt`.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The suite covers: every emitted record and file validated against the
+`cygne.access/1` JSON schema; S3 key naming and ordering; the batcher's
+once-per-minute and retry rules; the SigV4 signer against the AWS documented
+example and botocore; ClientHello parsing, JA3 and JA4; user-agent classes;
+login form sanitisation (lengths, charsets, duplicates, content types),
+argon2id parameters, per-IP and per-account lockout, CSRF, sessions; an
+end-to-end run on real HTTP and TLS listeners (no input reflected, security
+headers, HTTPS-only login, the password never stored, console escaping,
+canary replay, malformed and proxy requests, plain HTTP on 443 and TLS on 80,
+capture export); the template's security properties and `cfn-lint`; the
+central forwarder's validation; Python 3.9 syntax; no dashes, account ids or
+keys in the repository.
+
+## Security notes
+
+* Egress: the security group allows only TCP 443 to the region's S3 prefix
+  list, and the S3 endpoint policy allows only this stack's bucket. Amazon
+  DNS, the instance metadata service and Amazon Time Sync are link-local and
+  not filtered by security groups.
+* The instance role can write three prefixes and read two exact keys of its
+  own bucket, only through the VPC endpoint.
+* The app runs as an unprivileged user with `CAP_NET_BIND_SERVICE` only and
+  a strict systemd sandbox.
+* The operator credential, the TLS key and the canary id are made per
+  deployment and never stored in this repository or in user data.
+* The template leaves the VPC's default security group as AWS creates it
+  (unused; CloudFormation cannot edit it without a custom resource).
+
+## License
+
+No license file yet: the owners will choose one before publishing.
