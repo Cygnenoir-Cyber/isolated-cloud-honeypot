@@ -23,7 +23,7 @@ def tracked_files():
         for d, dirs, names in os.walk(ROOT):
             dirs[:] = [x for x in dirs if x not in (".git", "build", "local-run", "__pycache__")]
             files += [os.path.relpath(os.path.join(d, n), ROOT) for n in names]
-    return [f for f in files if not f.endswith((".whl", ".gz", ".db", ".pyc"))
+    return [f for f in files if not f.endswith((".whl", ".gz", ".db", ".pyc", ".png", ".webp", ".ico"))
             and os.path.exists(os.path.join(ROOT, f))]
 
 
