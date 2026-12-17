@@ -13,3 +13,6 @@ local-run/
 credential*.json
 *.pem
 .env.local
+
+# agent workspaces and mockup servers
+.superpowers/
