@@ -22,10 +22,12 @@ from _aws import Aws, AwsError, check_stack_name  # noqa: E402
 def destroy(stack: str, aws: Aws, ask: Callable[[str], str] = input) -> bool:
     check_stack_name(stack)
     aws.check_cli_v2()
+    account = aws.account()
     if not aws.stack_exists(stack):
         raise AwsError(f"no stack {stack} in {aws.region}")
     bucket = aws.stack_output(stack, "BucketName")
-    answer = ask(f"Delete stack {stack} in {aws.region} (bucket {bucket} is kept)? Type the stack name: ")
+    answer = ask(f"Delete stack {stack} in account {account}, {aws.region} (bucket {bucket} is kept)? "
+                 "Type the stack name: ")
     if answer.strip() != stack:
         print("aborted")
         return False

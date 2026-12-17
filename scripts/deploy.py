@@ -136,7 +136,7 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
     aws.check_cli_v2()
 
     say("== account and region")
-    account = aws.text("sts", "get-caller-identity", "--query", "Account")
+    account = aws.account()
     say(f"   account {account}, region {aws.region}, stack {stack}"
         + (f", profile {aws.profile}" if aws.profile else ""))
 

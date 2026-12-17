@@ -17,24 +17,31 @@ STACK_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,99}$")
 REGION_RE = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-[0-9]$")
 PROFILE_RE = re.compile(r"^[A-Za-z0-9_.+=,@-]{1,128}$")
 
-# runner(argv, capture) -> (returncode, stdout, stderr). With capture=False
-# output goes straight to the terminal and stdout/stderr come back empty.
-Runner = Callable[[List[str], bool], Tuple[int, str, str]]
+# runner(argv, mode) -> (returncode, stdout, stderr). Modes:
+#   "capture"   stdout and stderr captured
+#   "stdout"    stdout captured; stdin and stderr stay on the terminal, so the
+#               CLI can ask for an MFA code
+#   "terminal"  everything on the terminal; stdout and stderr come back empty
+CAPTURE, STDOUT, TERMINAL = "capture", "stdout", "terminal"
+Runner = Callable[[List[str], str], Tuple[int, str, str]]
 
 
 class AwsError(Exception):
     pass
 
 
-def subprocess_runner(argv: List[str], capture: bool) -> Tuple[int, str, str]:
+def subprocess_runner(argv: List[str], mode: str) -> Tuple[int, str, str]:
     exe = shutil.which(argv[0])
     if not exe:
         raise AwsError("the AWS CLI v2 is required (https://aws.amazon.com/cli/) and must be on PATH")
     env = dict(os.environ, AWS_PAGER="")
-    if capture:
+    if mode == CAPTURE:
         p = subprocess.run([exe] + argv[1:], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            text=True, env=env)
         return p.returncode, p.stdout, p.stderr
+    if mode == STDOUT:
+        p = subprocess.run([exe] + argv[1:], stdout=subprocess.PIPE, text=True, env=env)
+        return p.returncode, p.stdout, ""
     p = subprocess.run([exe] + argv[1:], env=env)
     return p.returncode, "", ""
 
@@ -54,7 +61,7 @@ class Aws:
 
     def check_cli_v2(self) -> None:
         """Refuse AWS CLI v1: it lacks `sso login` and differs in output."""
-        rc, out, err = self.runner(["aws", "--version"], True)
+        rc, out, err = self.runner(["aws", "--version"], CAPTURE)
         text = (out + " " + err).strip()  # v1 may print the version on stderr
         m = re.search(r"aws-cli/(\d+)\.", text)
         if rc != 0 or not m:
@@ -66,17 +73,34 @@ class Aws:
                 "(https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), "
                 "open a new terminal and check `aws --version`.")
 
-    def _run(self, args: Sequence[str], capture: bool) -> Tuple[int, str, str]:
-        return self.runner(self.base + list(args), capture)
+    def _run(self, args: Sequence[str], mode: str) -> Tuple[int, str, str]:
+        return self.runner(self.base + list(args), mode)
+
+    def account(self) -> str:
+        """Who am I. Make this the first call that needs credentials.
+
+        Its stdin and stderr stay on the terminal: an assume-role profile with
+        mfa_serial asks for the MFA code here, and an expired or missing
+        credential explains itself. The CLI then caches the role credentials
+        (~/.aws/cli/cache) so the calls that follow do not ask again.
+        """
+        rc, out, _ = self._run(["sts", "get-caller-identity", "--query", "Account",
+                                "--output", "text"], STDOUT)
+        account = out.strip()
+        if rc != 0 or not account.isdigit():
+            raise AwsError("could not get credentials for "
+                           + (f"profile {self.profile}" if self.profile else "the default profile")
+                           + " (see the AWS CLI message above)")
+        return account
 
     def ok(self, *args: str) -> bool:
         """True when the call succeeds; output is discarded."""
-        rc, _, _ = self._run(args, True)
+        rc, _, _ = self._run(args, CAPTURE)
         return rc == 0
 
     def text(self, *args: str) -> str:
         """Run a call with --output text and return its trimmed output ('' for None)."""
-        rc, out, err = self._run(list(args) + ["--output", "text"], True)
+        rc, out, err = self._run(list(args) + ["--output", "text"], CAPTURE)
         if rc != 0:
             raise AwsError(f"aws {' '.join(args[:2])} failed: {err.strip() or 'exit ' + str(rc)}")
         value = out.strip()
@@ -84,7 +108,7 @@ class Aws:
 
     def stream(self, *args: str) -> None:
         """Run a call with its output on the terminal; raise on failure."""
-        rc, _, _ = self._run(args, False)
+        rc, _, _ = self._run(args, TERMINAL)
         if rc != 0:
             raise AwsError(f"aws {' '.join(args[:2])} failed (exit {rc})")
 

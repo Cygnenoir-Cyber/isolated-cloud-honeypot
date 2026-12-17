@@ -69,11 +69,19 @@ cmd, bash or zsh. On Windows use `python` (or `py`); on macOS and Linux
 ### AWS credentials and profiles
 
 Every script takes `--profile NAME` and passes it to each AWS CLI call. Any
-profile in `~/.aws/config` (`%USERPROFILE%\.aws\config` on Windows) works,
-IAM Identity Center (SSO) profiles included; sign in first with
-`aws sso login --profile NAME`. Without `--profile` the CLI uses the
-`AWS_PROFILE` environment variable, then the default profile. The deploy
-script prints the account it is about to use before changing anything.
+profile in `~/.aws/config` (`%USERPROFILE%\.aws\config` on Windows) works:
+
+* Access keys: nothing extra to do.
+* Assume-role profiles (`role_arn` with `source_profile`), with or without
+  `mfa_serial`: the first AWS call asks for the MFA code on the terminal and
+  the CLI caches the role credentials, so you are asked once per session.
+* IAM Identity Center (SSO) profiles (`sso_session` or `sso_start_url`): sign
+  in first with `aws sso login --profile NAME`. Only these need it.
+
+Without `--profile` the CLI uses the `AWS_PROFILE` environment variable, then
+the default profile. `aws sts get-caller-identity --profile NAME` shows which
+account a profile reaches. The deploy script prints the account it is about
+to use before changing anything.
 
 ## Deploy
 

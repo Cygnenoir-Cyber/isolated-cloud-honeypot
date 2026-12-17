@@ -37,12 +37,15 @@ class FakeCli:
                  version="aws-cli/2.17.0 Python/3.12.6 Windows/11 exe/AMD64"):
         self.calls = []
         self.version_checks = 0
+        self.modes = []
         self.version = version
         self.stack_exists = stack_exists
         self.credential_key = credential_key
         self.release_uploaded = release_uploaded
 
-    def __call__(self, argv, capture):
+    def __call__(self, argv, mode):
+        assert mode in ("capture", "stdout", "terminal"), mode
+        self.modes.append(mode)
         if argv == ["aws", "--version"]:
             self.version_checks += 1
             return 0, self.version + "\n", ""
@@ -267,3 +270,25 @@ def test_cli_v1_is_refused_before_any_aws_call(version):
     aws = aws_mod.Aws("eu-north-1", "mss", runner=FakeCli(version=version))
     with pytest.raises(aws_mod.AwsError, match="v2"):
         destroy_mod.destroy("honeypot", aws, ask=lambda prompt: "honeypot")
+
+
+def test_first_credential_call_leaves_the_mfa_prompt_on_the_terminal():
+    # An assume-role profile with mfa_serial prompts on the first call; it must
+    # not be swallowed by a captured stderr.
+    cli = FakeCli()
+    run_deploy(BASE + ["--profile", "mss"], cli)
+    assert cli.named("sts", "get-caller-identity") == [cli.calls[0]]
+    assert cli.modes[:2] == ["capture", "stdout"]  # version check, then identity
+
+
+def test_failed_credentials_stop_before_anything_else():
+    class NoCreds(FakeCli):
+        def __call__(self, argv, mode):
+            if "get-caller-identity" in argv:
+                self.calls.append(list(argv))
+                return 255, "", ""
+            return super().__call__(argv, mode)
+    cli = NoCreds()
+    with pytest.raises(aws_mod.AwsError, match="profile mss"):
+        run_deploy(BASE + ["--profile", "mss"], cli)
+    assert len(cli.calls) == 1
