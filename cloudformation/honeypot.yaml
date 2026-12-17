@@ -436,8 +436,8 @@ Resources:
             - |
               #!/bin/bash
               # Honeypot bootstrap. Replacement token: ${ReplacementToken}
+              # Output goes to cloud-init-output.log and the serial console.
               set -euo pipefail
-              exec >>/var/log/honeypot-bootstrap.log 2>&1
               # Nothing on this host may call out except to S3: stop the
               # agents that would (their attempts would pollute flow logs).
               systemctl disable --now amazon-ssm-agent.service dnf-makecache.timer 2>/dev/null || true
