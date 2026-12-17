@@ -1,6 +1,7 @@
 # Console redesign, IP lookups, updater and docs site: design
 
-Status: draft for approval, 2026-12-17.
+Status: approved by the owner, 2026-12-17. The repository will be public, so the
+docs workflow publishes to GitHub Pages.
 
 Reference files (approved, next to this document):
 
