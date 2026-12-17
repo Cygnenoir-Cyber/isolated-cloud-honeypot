@@ -133,6 +133,7 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
         raise AwsError(f"{args.password_file} already exists; pick a new path")
     stack = args.stack
     overrides = setting_overrides(args)
+    aws.check_cli_v2()
 
     say("== account and region")
     account = aws.text("sts", "get-caller-identity", "--query", "Account")

@@ -52,6 +52,20 @@ class Aws:
             self.base += ["--profile", profile]
         self.runner = runner or subprocess_runner
 
+    def check_cli_v2(self) -> None:
+        """Refuse AWS CLI v1: it lacks `sso login` and differs in output."""
+        rc, out, err = self.runner(["aws", "--version"], True)
+        text = (out + " " + err).strip()  # v1 may print the version on stderr
+        m = re.search(r"aws-cli/(\d+)\.", text)
+        if rc != 0 or not m:
+            raise AwsError("could not run `aws --version`; install the AWS CLI v2")
+        if int(m.group(1)) < 2:
+            found = text.split()[0]
+            raise AwsError(
+                f"the AWS CLI v2 is required, but `aws` is {found}. Uninstall v1, install v2 "
+                "(https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), "
+                "open a new terminal and check `aws --version`.")
+
     def _run(self, args: Sequence[str], capture: bool) -> Tuple[int, str, str]:
         return self.runner(self.base + list(args), capture)
 

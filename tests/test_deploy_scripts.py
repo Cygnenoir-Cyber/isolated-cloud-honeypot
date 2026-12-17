@@ -33,13 +33,19 @@ NOW = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
 class FakeCli:
     """Plays the AWS CLI. State: does the stack exist, which keys are in the bucket."""
 
-    def __init__(self, stack_exists=False, credential_key="", release_uploaded=False):
+    def __init__(self, stack_exists=False, credential_key="", release_uploaded=False,
+                 version="aws-cli/2.17.0 Python/3.12.6 Windows/11 exe/AMD64"):
         self.calls = []
+        self.version_checks = 0
+        self.version = version
         self.stack_exists = stack_exists
         self.credential_key = credential_key
         self.release_uploaded = release_uploaded
 
     def __call__(self, argv, capture):
+        if argv == ["aws", "--version"]:
+            self.version_checks += 1
+            return 0, self.version + "\n", ""
         self.calls.append(list(argv))
         assert argv[0] == "aws"
         args = argv[argv.index("--region") + 2:]
@@ -241,3 +247,23 @@ def test_help_runs_without_aws(capsys):
         deploy_mod.parse_args(["--help"])
     assert exc.value.code == 0
     assert "--profile" in capsys.readouterr().out
+
+
+def test_first_call_checks_for_cli_v2():
+    cli = FakeCli()
+    run_deploy(BASE, cli)
+    assert cli.version_checks == 1
+
+
+@pytest.mark.parametrize("version", [
+    "aws-cli/1.44.56 Python/3.12.6 Windows/11 botocore/1.42.66",
+    "",
+], ids=["v1", "unknown"])
+def test_cli_v1_is_refused_before_any_aws_call(version):
+    cli = FakeCli(version=version)
+    with pytest.raises(aws_mod.AwsError, match="v2"):
+        run_deploy(BASE + ["--profile", "mss"], cli)
+    assert cli.calls == []
+    aws = aws_mod.Aws("eu-north-1", "mss", runner=FakeCli(version=version))
+    with pytest.raises(aws_mod.AwsError, match="v2"):
+        destroy_mod.destroy("honeypot", aws, ask=lambda prompt: "honeypot")

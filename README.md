@@ -56,7 +56,8 @@ On the machine you deploy from:
 
 * AWS CLI v2 on `PATH`, with credentials for the target account (admin or
   equivalent: the stack creates a VPC, IAM roles, an S3 bucket, an instance
-  and optionally a Lambda function).
+  and optionally a Lambda function). Version 1 does not work (it has no
+  `aws sso login`); the scripts check `aws --version` and stop on v1.
 * Python 3.9 or newer with `argon2-cffi` (`pip install argon2-cffi`) and pip.
   The deploy script downloads the instance's wheels from PyPI and checks
   their SHA-256 against `deploy/instance-wheels.lock`.
