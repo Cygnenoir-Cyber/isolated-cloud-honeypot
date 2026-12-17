@@ -1,54 +1,90 @@
-"""AbuseIPDB integration, instance side. The instance never talks to
-AbuseIPDB: it exchanges small files with the lookup function through its own
-bucket (S3 gateway endpoint only).
+"""Instance side of the AbuseIPDB lookups.
 
-Task 5 implements this. Contract:
-* KEY_RE: the accepted key format (strip whitespace first).
-* save_key(bucket, key_text, now): trim, validate against KEY_RE (ValueError
-  otherwise, without echoing the key), then bucket.put("intel/config/abuseipdb.json",
-  ...). The key is never logged or stored anywhere else.
-* remove_key(bucket): bucket.delete("intel/config/abuseipdb.json").
-* write_pending(store, bucket, instance_id, now): put
-  intel/pending/<instance_id>/<epoch>.json listing store.ips_for_intel(...)
-  with request counts; nothing when empty. Returns the key written or None.
-* sync_results(store, bucket, state): GET intel/results/current.json.gz and
-  intel/status.json with the ETags remembered in state (a dict this function
-  owns and updates), upsert results with store.upsert_intel, keep the status
-  for status(). Returns the number of results upserted.
-* status(store): what the integrations page and /console/api/intel/status
-  show: state (not configured, valid, key rejected, ...), checks used today,
-  budget, last run, last error, key hint. Never the key.
+The instance never talks to AbuseIPDB. It hands IPs to a Lambda through the
+bucket (intel/pending/) and reads the results back (intel/results/,
+intel/status.json). The key is written once to intel/config/ and never kept
+anywhere else.
 """
 
-from __future__ import annotations
-
+import gzip
+import json
 import re
 from typing import Any, Dict, Optional
 
-KEY_RE = re.compile(r"^[0-9a-f]{80}$")
+KEY_RE = re.compile(r"^[A-Za-z0-9]{40,128}$")
 CONFIG_KEY = "intel/config/abuseipdb.json"
+RESULTS_KEY = "intel/results/current.json.gz"
+STATUS_KEY = "intel/status.json"
+MAX_PENDING = 2000
+DAY = 86400.0
+META_STATUS = "intel_status"
+RESULT_FIELDS = ("score", "total_reports", "distinct_users", "last_reported", "isp",
+                 "usage_type", "domain", "country_code", "is_tor", "is_whitelisted", "checked_at")
 
 
-def save_key(bucket: Any, key_text: str, now: float) -> None:
-    """Validate and store the AbuseIPDB key. Stub: does nothing."""
-    return None
+def save_key(bucket, key_text: str, now: float) -> None:
+    key = (key_text or "").strip()
+    if not KEY_RE.match(key):
+        raise ValueError("The key is not in the expected format.")
+    body = json.dumps({"key": key, "saved_at": now}).encode("utf-8")
+    bucket.put(CONFIG_KEY, body, "application/json")
 
 
-def remove_key(bucket: Any) -> None:
-    """Delete the stored key. Stub: does nothing."""
-    return None
+def remove_key(bucket) -> None:
+    bucket.delete(CONFIG_KEY)
 
 
-def write_pending(store: Any, bucket: Any, instance_id: str, now: float) -> Optional[str]:
-    """Write the IPs waiting for a lookup; returns the key or None. Stub: None."""
-    return None
+def write_pending(store, bucket, instance_id: str, now: float) -> Optional[str]:
+    rows = store.ips_for_intel(since=now - DAY, fresh_after=now - DAY)
+    if not rows:
+        return None
+    ips = {ip: int(n) for ip, n in list(rows)[:MAX_PENDING]}
+    key = "intel/pending/%s/%d.json" % (instance_id, int(now))
+    bucket.put(key, json.dumps({"ips": ips}).encode("utf-8"), "application/json")
+    return key
 
 
-def sync_results(store: Any, bucket: Any, state: Dict[str, str]) -> int:
-    """Fetch lookup results and status into SQLite; returns rows upserted. Stub: 0."""
-    return 0
+def sync_results(store, bucket, state: Dict[str, str]) -> int:
+    count = 0
+    got = bucket.get(STATUS_KEY, state.get("status"))
+    if got is not None:
+        body, etag = got
+        try:
+            doc = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            doc = None
+        if isinstance(doc, dict):
+            doc.pop("key", None)
+            store.set_meta(META_STATUS, json.dumps(doc))
+            state["status"] = etag
+    got = bucket.get(RESULTS_KEY, state.get("results"))
+    if got is not None:
+        body, etag = got
+        try:
+            doc = json.loads(gzip.decompress(body).decode("utf-8"))
+        except (OSError, EOFError, ValueError, UnicodeDecodeError):
+            return 0
+        results = doc.get("results") if isinstance(doc, dict) else None
+        if isinstance(results, dict):
+            for ip, rec in results.items():
+                if isinstance(rec, dict):
+                    store.upsert_intel(ip, {k: rec.get(k) for k in RESULT_FIELDS})
+                    count += 1
+            state["results"] = etag
+    return count
 
 
-def status(store: Any) -> Dict[str, Any]:
-    """Integration state for the console. Stub: empty."""
-    return {}
+def status(store) -> Dict[str, Any]:
+    raw = store.get_meta(META_STATUS)
+    base = {"state": "not_configured", "checks_today": 0, "budget": 0, "last_run": 0.0,
+            "last_error": "", "key_saved_at": 0.0, "key_last4": ""}
+    if raw:
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict):
+            for k in base:
+                if k in doc:
+                    base[k] = doc[k]
+    return base
