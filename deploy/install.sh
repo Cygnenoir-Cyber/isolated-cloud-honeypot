@@ -1,0 +1,80 @@
+#!/bin/bash
+# Runs once, as root, from the instance user data after the release bundle
+# has been fetched from S3 and its SHA-256 checked. Installs the vendored
+# wheels, fetches the operator credential, makes a self-signed certificate,
+# writes the config and starts the service. Nothing here reaches anything
+# but S3 (through the VPC endpoint) and the instance metadata service.
+set -euo pipefail
+
+: "${REGION:?}" "${ACCOUNT_ID:?}" "${BUCKET:?}" "${CRED_KEY:?}"
+: "${SITE_NAME:?}" "${APP_TARGET:?}" "${APP_ENV:?}" "${LOG_DESTINATION:?}"
+
+APP=/opt/honeypot
+DATA=/var/lib/honeypot
+ETC=/etc/honeypot
+
+id honeypot >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --no-create-home --shell /sbin/nologin honeypot
+install -d -m 0750 -o honeypot -g honeypot "$DATA"
+install -d -m 0755 -o root -g root "$ETC"
+install -d -m 0750 -o root -g honeypot "$ETC/tls"
+
+# Vendored wheels for this CPU, unpacked onto the import path (no pip).
+arch=$(uname -m)
+rm -rf "$APP/vendor"
+mkdir -p "$APP/vendor"
+for w in "$APP/wheels/$arch"/*.whl; do
+  python3 -m zipfile -e "$w" "$APP/vendor"
+done
+PYTHONPATH="$APP/vendor:$APP" python3 -c 'from argon2 import PasswordHasher; PasswordHasher().hash("selftest")'
+chown -R root:root "$APP"
+chmod -R go-w "$APP"
+
+# Operator credential: username and argon2id hash, readable by the service only.
+aws s3api get-object --region "$REGION" --bucket "$BUCKET" --key "$CRED_KEY" "$DATA/credential.json" >/dev/null
+chown honeypot:honeypot "$DATA/credential.json"
+chmod 0400 "$DATA/credential.json"
+
+# Self-signed P-256 certificate, made on this instance and never stored elsewhere.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 397 \
+  -subj "/CN=$(hostname)" -keyout "$ETC/tls/key.pem" -out "$ETC/tls/cert.pem" 2>/dev/null
+chown root:honeypot "$ETC/tls/key.pem" "$ETC/tls/cert.pem"
+chmod 0440 "$ETC/tls/key.pem" "$ETC/tls/cert.pem"
+
+TOKEN=$(curl -sf -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+INSTANCE_ID=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+export INSTANCE_ID
+
+python3 - "$ETC/config.json" <<'PY'
+import json, os, secrets, sys
+env = os.environ
+cfg = {
+    "site_name": env["SITE_NAME"],
+    "target": env["APP_TARGET"],
+    "env": env["APP_ENV"],
+    "account_id": env["ACCOUNT_ID"],
+    "region": env["REGION"],
+    "instance_id": env["INSTANCE_ID"],
+    "bind": "0.0.0.0",
+    "http_port": 80,
+    "https_port": 443,
+    "tls_cert": "/etc/honeypot/tls/cert.pem",
+    "tls_key": "/etc/honeypot/tls/key.pem",
+    "db_path": "/var/lib/honeypot/captures.db",
+    "credential_path": "/var/lib/honeypot/credential.json",
+    "canary_id": secrets.token_hex(6),
+    "log_destination": env["LOG_DESTINATION"],
+    "regional_bucket": env["BUCKET"],
+    "central_account_id": env.get("CENTRAL_ACCOUNT_ID", ""),
+    "central_region": env.get("CENTRAL_REGION", ""),
+    "sink": "s3",
+}
+with open(sys.argv[1], "w") as fh:
+    json.dump(cfg, fh, indent=2)
+PY
+chmod 0644 "$ETC/config.json"
+PYTHONPATH="$APP/vendor:$APP" python3 -c 'import sys; from honeypot.config import Config; Config.load(sys.argv[1])' "$ETC/config.json"
+
+install -m 0644 "$APP/deploy/honeypot.service" /etc/systemd/system/honeypot.service
+systemctl daemon-reload
+systemctl enable --now honeypot.service
+echo "honeypot installed: $(date -u +%FT%TZ)"

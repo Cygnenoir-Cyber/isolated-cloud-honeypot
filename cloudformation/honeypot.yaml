@@ -1,0 +1,647 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Isolated cloud honeypot. One EC2 instance in its own VPC on a public IPv4
+  address (ports 80 and 443), egress limited to S3 through a gateway endpoint,
+  VPC flow logs and cygne.access/1 access logs to a regional bucket, and an
+  optional forwarder to a central bucket in another account. Deploy with
+  scripts/deploy.sh.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Release (set by scripts/deploy.sh)}
+        Parameters: [ReleaseKey, ReleaseSha256, CredentialKey, ReplacementToken, S3PrefixListId]
+      - Label: {default: Instance}
+        Parameters: [InstanceType, ImageId, AzIndex, VpcCidr, SubnetCidr]
+      - Label: {default: Application}
+        Parameters: [SiteName, AppTarget, AppEnv, BucketNamePrefix, LogRetentionDays]
+      - Label: {default: Log destination}
+        Parameters: [LogDestination, CentralBucketName, CentralBucketRegion, CentralAccountId, CentralKmsKeyArn, LogReaderPrincipalArns]
+
+Parameters:
+  ReleaseKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(releases/[a-f0-9]{64}\.tar\.gz)?$'
+    Description: Key of the release bundle in the regional bucket. Empty = no instance yet.
+  ReleaseSha256:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([a-f0-9]{64})?$'
+    Description: SHA-256 of the release bundle; the instance refuses any other bytes.
+  CredentialKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(operator/credential-[A-Za-z0-9-]{8,64}\.json)?$'
+    Description: Key of the operator credential (username and argon2id hash) in the regional bucket.
+  ReplacementToken:
+    Type: String
+    Default: '0'
+    AllowedPattern: '^[A-Za-z0-9-]{1,32}$'
+    Description: Change it to replace the instance with no other change.
+  S3PrefixListId:
+    Type: String
+    AllowedPattern: '^pl-[a-z0-9]+$'
+    Description: Managed prefix list id of com.amazonaws.<region>.s3 (deploy.sh looks it up).
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t2.micro, t3.micro, t3.small, t4g.micro, t4g.small]
+    Description: Free-tier eligible types. t4g needs the arm64 ImageId.
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: Amazon Linux 2023 AMI (the arm64 path for t4g types).
+  AzIndex:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 5
+    Description: Which availability zone of the region to use (0 = first).
+  VpcCidr:
+    Type: String
+    Default: 10.42.0.0/24
+    AllowedPattern: '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/(1[6-9]|2[0-8])$'
+  SubnetCidr:
+    Type: String
+    Default: 10.42.0.0/25
+    AllowedPattern: '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/(1[6-9]|2[0-8])$'
+  SiteName:
+    Type: String
+    Default: Acme Data Exchange
+    AllowedPattern: '^[A-Za-z0-9 ._-]{1,48}$'
+    Description: Name of the fictional product the public UI shows.
+  AppTarget:
+    Type: String
+    Default: honeypot
+    AllowedPattern: '^[a-z0-9][a-z0-9._-]{0,62}$'
+    Description: cygne.access/1 target id of every record.
+  AppEnv:
+    Type: String
+    Default: prod
+    AllowedPattern: '^[a-z0-9._-]{1,32}$'
+    Description: cygne.access/1 env of every record.
+  BucketNamePrefix:
+    Type: String
+    Default: honeypot-logs
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,20}$'
+    Description: The regional bucket is <prefix>-<account>-<region>.
+  LogRetentionDays:
+    Type: Number
+    Default: 90
+    MinValue: 1
+    MaxValue: 3650
+    Description: Days to keep flow logs, access logs and capture exports in the regional bucket.
+  LogDestination:
+    Type: String
+    Default: regional
+    AllowedValues: [regional, central, both]
+    Description: Where cygne.access/1 files go. Start with regional, switch central on later.
+  CentralBucketName:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$'
+    Description: Central CloudTrail bucket (another account) that reads cygne-app-logs/.
+  CentralBucketRegion:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([a-z]{2}(-gov)?-[a-z]+-\d)?$'
+    Description: Region of the central bucket and its trail (used in the S3 key and records).
+  CentralAccountId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(\d{12})?$'
+    Description: Account id of the central trail (used in the S3 key and recipientAccountId).
+  CentralKmsKeyArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key/[a-f0-9-]+)?$'
+    Description: Default encryption key of the central bucket. Empty if it uses SSE-S3.
+  LogReaderPrincipalArns:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: Optional IAM principal ARNs allowed to read flow logs, access logs and captures from the regional bucket.
+
+Conditions:
+  HasInstance: !And
+    - !Not [!Equals [!Ref ReleaseKey, '']]
+    - !Not [!Equals [!Ref ReleaseSha256, '']]
+    - !Not [!Equals [!Ref CredentialKey, '']]
+  WantsCentral: !Or
+    - !Equals [!Ref LogDestination, central]
+    - !Equals [!Ref LogDestination, both]
+  HasCentralKms: !And
+    - !Condition WantsCentral
+    - !Not [!Equals [!Ref CentralKmsKeyArn, '']]
+  HasReaders: !Not [!Equals [!Join ['', !Ref LogReaderPrincipalArns], '']]
+
+Rules:
+  CentralNeedsTarget:
+    RuleCondition: !Or
+      - !Equals [!Ref LogDestination, central]
+      - !Equals [!Ref LogDestination, both]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CentralBucketName, '']]
+        AssertDescription: CentralBucketName is required when LogDestination is central or both.
+      - Assert: !Not [!Equals [!Ref CentralBucketRegion, '']]
+        AssertDescription: CentralBucketRegion is required when LogDestination is central or both.
+      - Assert: !Not [!Equals [!Ref CentralAccountId, '']]
+        AssertDescription: CentralAccountId is required when LogDestination is central or both.
+
+Resources:
+  # ---------------------------------------------------------------- network
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-vpc'}]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-igw'}]
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref SubnetCidr
+      AvailabilityZone: !Select [!Ref AzIndex, !GetAZs '']
+      MapPublicIpOnLaunch: false
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-public'}]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-rt'}]
+
+  # Needed for inbound internet traffic and its replies. Outbound is limited
+  # by the security group, not by routing.
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref RouteTable
+
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds: [!Ref RouteTable]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OwnBucketOnly
+            Effect: Allow
+            Principal: '*'
+            Action: [s3:GetObject, s3:PutObject]
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/*'
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+
+  HoneypotSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Honeypot web ports in, S3 only out
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP from anywhere}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS from anywhere}
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+          Description: S3 through the gateway endpoint only
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-sg'}]
+
+  # ---------------------------------------------------------------- storage
+  LogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub '${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      LifecycleConfiguration:
+        Rules:
+          - {Id: flow-logs, Status: Enabled, Prefix: AWSLogs/, ExpirationInDays: !Ref LogRetentionDays}
+          - {Id: access-logs, Status: Enabled, Prefix: cygne-app-logs/, ExpirationInDays: !Ref LogRetentionDays}
+          - {Id: captures, Status: Enabled, Prefix: captures/, ExpirationInDays: !Ref LogRetentionDays}
+          - {Id: outbox, Status: Enabled, Prefix: outbox/, ExpirationInDays: 7}
+          - {Id: multipart, Status: Enabled, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
+      NotificationConfiguration: !If
+        - WantsCentral
+        - LambdaConfigurations:
+            - Event: s3:ObjectCreated:*
+              Function: !GetAtt CentralForwarder.Arn
+              Filter:
+                S3Key:
+                  Rules: [{Name: prefix, Value: outbox/central/}]
+        - !Ref AWS::NoValue
+      Tags:
+        - Key: Purpose
+          Value: honeypot-logs
+        # Orders the bucket after the invoke permission when central is on.
+        - Key: ForwarderPermission
+          Value: !If [WantsCentral, !Ref CentralForwarderPermission, none]
+
+  LogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LogBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt LogBucket.Arn
+              - !Sub '${LogBucket.Arn}/*'
+            Condition:
+              Bool: {aws:SecureTransport: 'false'}
+          - Sid: OperatorCredentialInstanceOnly
+            Effect: Deny
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub '${LogBucket.Arn}/operator/*'
+            Condition:
+              StringNotEquals:
+                aws:PrincipalArn: !GetAtt InstanceRole.Arn
+          - Sid: AWSLogDeliveryWrite
+            Effect: Allow
+            Principal: {Service: delivery.logs.amazonaws.com}
+            Action: s3:PutObject
+            Resource: !Sub '${LogBucket.Arn}/AWSLogs/${AWS::AccountId}/*'
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*'
+          - Sid: AWSLogDeliveryAclCheck
+            Effect: Allow
+            Principal: {Service: delivery.logs.amazonaws.com}
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt LogBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*'
+          - !If
+            - HasReaders
+            - Sid: LogReadersGet
+              Effect: Allow
+              Principal: {AWS: !Ref LogReaderPrincipalArns}
+              Action: s3:GetObject
+              Resource:
+                - !Sub '${LogBucket.Arn}/AWSLogs/*'
+                - !Sub '${LogBucket.Arn}/cygne-app-logs/*'
+                - !Sub '${LogBucket.Arn}/captures/*'
+            - !Ref AWS::NoValue
+          - !If
+            - HasReaders
+            - Sid: LogReadersList
+              Effect: Allow
+              Principal: {AWS: !Ref LogReaderPrincipalArns}
+              Action: [s3:ListBucket, s3:GetBucketLocation]
+              Resource: !GetAtt LogBucket.Arn
+            - !Ref AWS::NoValue
+
+  # All traffic, plain text, 600 s, no Hive and no per-hour partitions.
+  VpcFlowLog:
+    Type: AWS::EC2::FlowLog
+    DependsOn: LogBucketPolicy
+    Properties:
+      ResourceType: VPC
+      ResourceId: !Ref Vpc
+      TrafficType: ALL
+      LogDestinationType: s3
+      LogDestination: !GetAtt LogBucket.Arn
+      MaxAggregationInterval: 600
+      LogFormat: '${version} ${account-id} ${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${packets} ${bytes} ${start} ${end} ${action} ${log-status} ${vpc-id} ${subnet-id} ${instance-id} ${tcp-flags} ${type} ${pkt-srcaddr} ${pkt-dstaddr} ${region} ${flow-direction} ${traffic-path}'
+      DestinationOptions:
+        FileFormat: plain-text
+        HiveCompatiblePartitions: false
+        PerHourPartition: false
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-flow-logs'}]
+
+  # ---------------------------------------------------------------- instance
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Honeypot instance. Own bucket only, through the VPC endpoint only.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: honeypot-bucket
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteLogsAndCaptures
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/cygne-app-logs/AWSLogs/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/captures/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/outbox/central/*'
+                Condition:
+                  StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
+              - !If
+                - HasInstance
+                - Sid: ReadOwnReleaseAndCredential
+                  Effect: Allow
+                  Action: s3:GetObject
+                  Resource:
+                    - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/${ReleaseKey}'
+                    - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/${CredentialKey}'
+                  Condition:
+                    StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
+                - !Ref AWS::NoValue
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # Every change here is a new version, and a new version replaces the
+  # instance (immutable administration).
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Condition: HasInstance
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref ImageId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: {Arn: !GetAtt InstanceProfile.Arn}
+        CreditSpecification: {CpuCredits: standard}
+        Monitoring: {Enabled: false}
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+          InstanceMetadataTags: disabled
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            DeleteOnTermination: true
+            SubnetId: !Ref PublicSubnet
+            Groups: [!Ref HoneypotSecurityGroup]
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-honeypot'}]
+          - ResourceType: volume
+            Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-honeypot'}]
+        UserData:
+          Fn::Base64: !Sub
+            - |
+              #!/bin/bash
+              # Honeypot bootstrap. Replacement token: ${ReplacementToken}
+              set -euo pipefail
+              exec >>/var/log/honeypot-bootstrap.log 2>&1
+              # Nothing on this host may call out except to S3: stop the
+              # agents that would (their attempts would pollute flow logs).
+              systemctl disable --now amazon-ssm-agent.service dnf-makecache.timer 2>/dev/null || true
+              export REGION='${AWS::Region}' ACCOUNT_ID='${AWS::AccountId}' BUCKET='${Bucket}'
+              export RELEASE_KEY='${ReleaseKey}' RELEASE_SHA256='${ReleaseSha256}' CRED_KEY='${CredentialKey}'
+              export SITE_NAME='${SiteName}' APP_TARGET='${AppTarget}' APP_ENV='${AppEnv}'
+              export LOG_DESTINATION='${LogDestination}' CENTRAL_ACCOUNT_ID='${CentralAccountId}' CENTRAL_REGION='${CentralBucketRegion}'
+              work=$(mktemp -d)
+              aws s3api get-object --region "$REGION" --bucket "$BUCKET" --key "$RELEASE_KEY" "$work/release.tar.gz" >/dev/null
+              echo "$RELEASE_SHA256  $work/release.tar.gz" | sha256sum -c -
+              rm -rf /opt/honeypot && mkdir -p /opt/honeypot
+              tar -xzf "$work/release.tar.gz" -C /opt/honeypot --no-same-owner
+              rm -rf "$work"
+              exec /bin/bash /opt/honeypot/deploy/install.sh
+            - Bucket: !Ref LogBucket
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Condition: HasInstance
+    DependsOn: [DefaultRoute, SubnetRouteTable, VpcFlowLog]
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+
+  # ---------------------------------------------------------------- central forwarder
+  CentralForwarderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: WantsCentral
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 14
+
+  CentralForwarderRole:
+    Type: AWS::IAM::Role
+    Condition: WantsCentral
+    Properties:
+      Description: Copies cygne.access/1 files from the outbox to the central bucket. Add this ARN to AppLogWriterPrincipalArns.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: central-forwarder
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt CentralForwarderLogGroup.Arn
+              - Sid: ReadOutbox
+                Effect: Allow
+                Action: [s3:GetObject, s3:DeleteObject]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/outbox/central/*'
+              - Sid: WriteCentralAppLogs
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${CentralBucketName}/cygne-app-logs/AWSLogs/*'
+              - !If
+                - HasCentralKms
+                - Sid: CentralKeyViaS3
+                  Effect: Allow
+                  Action: kms:GenerateDataKey
+                  Resource: !Ref CentralKmsKeyArn
+                  Condition:
+                    StringEquals: {kms:ViaService: !Sub 's3.${CentralBucketRegion}.amazonaws.com'}
+                - !Ref AWS::NoValue
+
+  CentralForwarder:
+    Type: AWS::Lambda::Function
+    Condition: WantsCentral
+    Properties:
+      Description: Validates outbox files and writes them to the central bucket under a fresh key.
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt CentralForwarderRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref CentralForwarderLogGroup}
+      Environment:
+        Variables:
+          CENTRAL_BUCKET: !Ref CentralBucketName
+          CENTRAL_REGION: !Ref CentralBucketRegion
+          CENTRAL_ACCOUNT: !Ref CentralAccountId
+      Code:
+        ZipFile: |
+          # BEGIN FORWARDER
+          import base64, datetime, gzip, hashlib, json, os, secrets, string, time, urllib.parse, zlib
+          import boto3
+
+          ACCT = os.environ["CENTRAL_ACCOUNT"]
+          REGION = os.environ["CENTRAL_REGION"]
+          BUCKET = os.environ["CENTRAL_BUCKET"]
+          PREFIX = "outbox/central/"
+          MAX_GZ = 16 * 1024 * 1024
+          MAX_RAW = 64 * 1024 * 1024
+          MAX_RECORD = 64 * 1024
+          B62 = string.digits + string.ascii_uppercase + string.ascii_lowercase
+          _src = None
+          _dst = None
+
+
+          def clients():
+              global _src, _dst
+              if _src is None:
+                  _src = boto3.client("s3")
+                  _dst = boto3.client("s3", region_name=REGION)
+              return _src, _dst
+
+
+          def central_key(now):
+              t = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+              ms = int((now % 60) * 1000)
+              suffix = B62[ms // 3844] + B62[(ms // 62) % 62] + B62[ms % 62]
+              suffix += "".join(secrets.choice(B62) for _ in range(13))
+              return ("cygne-app-logs/AWSLogs/%s/CloudTrail/%s/%s/%s_CloudTrail_%s_%sZ_%s.json.gz"
+                      % (ACCT, REGION, t.strftime("%Y/%m/%d"), ACCT, REGION,
+                         t.strftime("%Y%m%dT%H%M"), suffix))
+
+
+          def check(body):
+              if len(body) > MAX_GZ:
+                  raise ValueError("object too large")
+              d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+              raw = d.decompress(body, MAX_RAW)
+              if d.unconsumed_tail or not d.eof:
+                  raise ValueError("not one complete gzip member within limits")
+              doc = json.loads(raw)
+              recs = doc.get("Records") if isinstance(doc, dict) else None
+              if not isinstance(recs, list) or not recs or len(doc) != 1:
+                  raise ValueError("not a Records file")
+              for r in recs:
+                  if (not isinstance(r, dict) or r.get("eventSource") != "access.cygne"
+                          or r.get("eventType") != "CygneAppAccess"
+                          or r.get("recipientAccountId") != ACCT or r.get("awsRegion") != REGION
+                          or not isinstance(r.get("additionalEventData"), dict)
+                          or len(json.dumps(r)) >= MAX_RECORD):
+                      raise ValueError("record outside cygne.access/1 or for another account")
+              return len(recs)
+
+
+          def handler(event, context):
+              src, dst = clients()
+              done = 0
+              for rec in event.get("Records", []):
+                  bucket = rec["s3"]["bucket"]["name"]
+                  key = urllib.parse.unquote_plus(rec["s3"]["object"]["key"])
+                  if not key.startswith(PREFIX):
+                      continue
+                  body = src.get_object(Bucket=bucket, Key=key)["Body"].read(MAX_GZ + 1)
+                  try:
+                      n = check(body)
+                  except Exception as exc:
+                      print(json.dumps({"rejected": key, "reason": str(exc)[:200]}))
+                      continue
+                  out = central_key(time.time())
+                  md5 = base64.b64encode(hashlib.md5(body).digest()).decode()
+                  dst.put_object(Bucket=BUCKET, Key=out, Body=body, ContentType="application/gzip",
+                                 ContentMD5=md5, ACL="bucket-owner-full-control")
+                  src.delete_object(Bucket=bucket, Key=key)
+                  print(json.dumps({"forwarded": key, "to": out, "records": n}))
+                  done += 1
+              return {"forwarded": done}
+          # END FORWARDER
+
+  CentralForwarderPermission:
+    Type: AWS::Lambda::Permission
+    Condition: WantsCentral
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt CentralForwarder.Arn
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+
+Outputs:
+  BucketName:
+    Description: Regional bucket (flow logs, access logs, captures, releases).
+    Value: !Ref LogBucket
+  VpcId:
+    Value: !Ref Vpc
+  FlowLogId:
+    Value: !Ref VpcFlowLog
+  S3EndpointId:
+    Value: !Ref S3Endpoint
+  InstanceRoleArn:
+    Value: !GetAtt InstanceRole.Arn
+  InstanceId:
+    Condition: HasInstance
+    Value: !Ref Instance
+  PublicIp:
+    Condition: HasInstance
+    Description: The honeypot's public IPv4 address (changes on every replacement).
+    Value: !GetAtt Instance.PublicIp
+  OperatorConsoleUrl:
+    Condition: HasInstance
+    Value: !Sub 'https://${Instance.PublicIp}/login'
+  CentralWriterRoleArn:
+    Condition: WantsCentral
+    Description: Add this ARN to the central platform's AppLogWriterPrincipalArns.
+    Value: !GetAtt CentralForwarderRole.Arn

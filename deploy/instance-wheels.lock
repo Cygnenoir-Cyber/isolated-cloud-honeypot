@@ -1,0 +1,12 @@
+# Wheels shipped to the instance (Amazon Linux 2023, CPython 3.9). The
+# instance has no route to PyPI, so scripts/build_bundle.py downloads these
+# on the operator's machine and refuses any file whose SHA-256 differs.
+# arch       file                                                                                   sha256
+x86_64  argon2_cffi-25.1.0-py3-none-any.whl                                                        fdc8b074db390fccb6eb4a3604ae7231f219aa669a2652e0f20e16ba513d5741
+x86_64  argon2_cffi_bindings-21.2.0-cp36-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl       b746dba803a79238e925d9046a63aa26bf86ab2a2fe74ce6b009a1c3f5c8f2ae
+x86_64  cffi-2.0.0-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.whl                        61d028e90346df14fedc3d1e5441df818d095f3b87d286825dfcbd6459b7ef63
+x86_64  pycparser-2.23-py3-none-any.whl                                                            e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934
+aarch64 argon2_cffi-25.1.0-py3-none-any.whl                                                        fdc8b074db390fccb6eb4a3604ae7231f219aa669a2652e0f20e16ba513d5741
+aarch64 argon2_cffi_bindings-21.2.0-cp36-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl     9524464572e12979364b7d600abf96181d3541da11e23ddf565a32e70bd4dc0d
+aarch64 cffi-2.0.0-cp39-cp39-manylinux2014_aarch64.manylinux_2_17_aarch64.whl                      3f4d46d8b35698056ec29bca21546e1551a205058ae1a181d871e278b0b28165
+aarch64 pycparser-2.23-py3-none-any.whl                                                            e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934
