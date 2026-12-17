@@ -13,7 +13,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import cygne_access, fingerprint, pages
+from . import cygne_access, fingerprint, pages, site_pages
 from .auth import (LOGIN_BODY_MAX, PRE_COOKIE, SESSION_ABSOLUTE_S, SESSION_COOKIE,
                    COOKIE_VALUE_RE, new_token, parse_login_body, safe_username)
 
@@ -36,6 +36,10 @@ SECURITY_HEADERS: List[Tuple[str, str]] = [
     ("Cross-Origin-Resource-Policy", "same-origin"),
     ("Cache-Control", "no-store"),
 ]
+# Sent instead of the default policy on responses that carry Response.csp:
+# the operator console (behind a session) may load its own script.
+CONSOLE_CSP = ("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; "
+               "img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 
 HTML = "text/html; charset=utf-8"
 TEXT = "text/plain; charset=utf-8"
@@ -44,9 +48,10 @@ JSON = "application/json"
 # Routes: exact path -> (template, allowed methods). GET implies HEAD.
 EXACT_ROUTES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "/": ("/", ("GET",)),
+    "/pricing": ("/pricing", ("GET",)),
     "/docs": ("/docs", ("GET",)),
+    "/status": ("/status", ("GET",)),
     "/login": ("/login", ("GET", "POST")),
-    "/console": ("/console", ("GET",)),
     "/logout": ("/logout", ("POST",)),
     "/static/app.css": ("/static/app.css", ("GET",)),
     "/robots.txt": ("/robots.txt", ("GET",)),
@@ -71,15 +76,20 @@ DST = {"/login": "auth", "/api/v1/auth/login": "auth", "/admin": "auth", "/logou
        "/.env": "config", "/.git/config": "config", "/config.json": "config",
        "/api/v1/admin/export": "export", "/api/v1/keys": "identity",
        "/api/v1/users": "identity", "/api/v1/users/{id}": "identity"}
+# Request bodies of these routes carry secrets (password, AbuseIPDB key) and
+# are never sampled into SQLite.
+NO_BODY_SAMPLE_ROUTES = frozenset({"/login", "/console/integrations"})
+_REDACT_COOKIES_RE = re.compile(r"((?:^|;)\s*__Host-(?:sid|pre)=)[^;]*")
 
 
 class Response:
     def __init__(self, status: int, body: bytes = b"", ctype: str = TEXT,
-                 headers: Optional[List[Tuple[str, str]]] = None) -> None:
+                 headers: Optional[List[Tuple[str, str]]] = None, csp: Optional[str] = None) -> None:
         self.status = status
         self.body = body
         self.ctype = ctype
         self.headers = headers or []
+        self.csp = csp  # replaces the default Content-Security-Policy when set
 
 
 def _fixed(status: int, text: str) -> Response:
@@ -188,6 +198,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(resp.body)))
             self.send_header("Connection", "close")
             for k, v in SECURITY_HEADERS:
+                if k == "Content-Security-Policy" and resp.csp:
+                    v = resp.csp
                 self.send_header(k, v)
             for k, v in resp.headers:
                 self.send_header(k, v)
@@ -223,6 +235,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return "/{proxy}", ()
         if path in EXACT_ROUTES:
             return EXACT_ROUTES[path]
+        if path == "/console" or path.startswith("/console/"):
+            from .console import router
+            return router.route_for(path)
         if USER_ID_RE.match(path):
             return "/api/v1/users/{id}", ("GET",)
         return "/{unmatched}", ("GET", "POST")
@@ -245,6 +260,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(_fixed(400, "The plain HTTP request was sent to HTTPS port"), head)
         if route == "/{proxy}":
             return self._send(_fixed(400, "Bad request"), head)
+        if route.startswith("/console"):
+            # The router checks the session before the method, so strangers
+            # learn nothing about which console routes exist.
+            from .console import router
+            return self._send(router.dispatch(self, route, method), head)
         if methods and method not in methods:
             allow = ", ".join(methods + (("HEAD",) if "GET" in methods else ()))
             return self._send(Response(405, b"Method not allowed\n", TEXT, [("Allow", allow)]), head)
@@ -252,11 +272,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         site = app.cfg.site_name
         cid = app.canary_id
         if route == "/":
-            return self._send(Response(200, pages.landing(site), HTML), head)
+            return self._send(Response(200, site_pages.landing(site), HTML), head)
+        if route == "/pricing":
+            return self._send(Response(200, site_pages.pricing(site), HTML), head)
         if route == "/docs":
-            return self._send(Response(200, pages.docs(site), HTML), head)
+            return self._send(Response(200, site_pages.docs(site), HTML), head)
+        if route == "/status":
+            return self._send(Response(200, site_pages.status(site), HTML), head)
         if route == "/static/app.css":
-            return self._send(Response(200, pages.CSS, "text/css; charset=utf-8"), head)
+            return self._send(Response(200, site_pages.CSS, "text/css; charset=utf-8"), head)
         if route == "/robots.txt":
             return self._send(Response(200, pages.ROBOTS), head)
         if route == "/sitemap.xml":
@@ -286,8 +310,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(self._decoy_api(route), head)
         if route == "/login":
             return self._send(self._login(method), head)
-        if route == "/console":
-            return self._send(self._console(), head)
         if route == "/logout":
             return self._send(self._logout(), head)
         return self._send(_fixed(404, "Not found"), head)
@@ -363,7 +385,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             csrf = app.auth.csrf_for(pre)
         else:
             csrf = new_token()  # never valid: over plain HTTP nothing is accepted
-        return Response(status, pages.login(app.cfg.site_name, csrf, error, notice), HTML, headers)
+        return Response(status, site_pages.login(app.cfg.site_name, csrf, error, notice), HTML, headers)
 
     def _login(self, method: str) -> Response:
         app = self.server.app
@@ -411,6 +433,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         token = parse_cookies(self.headers.get("Cookie")).get(SESSION_COOKIE)
         th = app.auth.session_valid(token, self.client_address[0])
         if th:
+            self.ctx["operator"] = True
             self.ctx["auth"] = "ok"
             self.ctx["user"] = app.auth.username
             self.ctx["actor"] = "op-" + th[:12]
@@ -432,7 +455,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         stats = app.store.stats(time.time() - 86400)
         recent = app.store.recent(100)
         return Response(200, pages.console(app.cfg.site_name, self._console_csrf(th),
-                                           stats, recent, app.info()), HTML)
+                                           stats, recent, app.info()), HTML, csp=CONSOLE_CSP)
 
     def _logout(self) -> Response:
         if not self.is_tls:
@@ -462,7 +485,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if getattr(self, "headers", None) is None:
             return out
         for k, v in self.headers.items():
-            item = [str(k)[:256], str(v)[:HEADER_VALUE_MAX]]
+            v = str(v)
+            if str(k).lower() == "cookie":  # session and login tokens never stored
+                v = _REDACT_COOKIES_RE.sub(r"\1redacted", v)
+            item = [str(k)[:256], v[:HEADER_VALUE_MAX]]
             total += len(item[0]) + len(item[1])
             if total > HEADERS_TOTAL_MAX:
                 out.append(["x-honeypot-truncated", "1"])

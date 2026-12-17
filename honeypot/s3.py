@@ -1,4 +1,4 @@
-"""Minimal S3 PutObject over HTTPS with AWS Signature Version 4.
+"""Minimal S3 client (Put, Get, ListObjectsV2, Delete) over HTTPS with SigV4.
 
 Standard library only. Credentials come from the instance role through
 IMDSv2. The instance reaches S3 through a gateway endpoint, so the regional
@@ -17,7 +17,8 @@ import ssl
 import threading
 import time
 import urllib.parse
-from typing import Dict, Mapping, Optional, Tuple
+import xml.etree.ElementTree as ET
+from typing import Dict, List, Mapping, Optional, Tuple
 
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
@@ -106,9 +107,23 @@ class ImdsCredentials:
             return self._creds
 
 
-class S3Writer:
-    """put(key, body) to one bucket. Sends bucket-owner-full-control and
-    Content-MD5 (buckets with Object Lock require a checksum)."""
+def canonical_query(params: Mapping[str, str]) -> str:
+    """SigV4 canonical query string: sorted, each name and value percent-encoded."""
+    enc = lambda v: urllib.parse.quote(str(v), safe="-_.~")  # noqa: E731
+    return "&".join(f"{enc(k)}={enc(v)}" for k, v in sorted(params.items()))
+
+
+_S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+LIST_MAX_PAGES = 20
+
+
+class S3Bucket:
+    """One bucket: put, get, list and delete, every request SigV4-signed.
+
+    put sends bucket-owner-full-control and Content-MD5 (buckets with Object
+    Lock require a checksum). get returns None on 404 and on 304 (the ETag
+    given still matches).
+    """
 
     def __init__(self, bucket: str, region: str, credentials, timeout: float = 20.0) -> None:
         self.bucket = bucket
@@ -116,39 +131,109 @@ class S3Writer:
         self.credentials = credentials
         self.timeout = timeout
         self.host = f"{bucket}.s3.{region}.amazonaws.com"
+        # Where to connect (tests point this at a local fake); the signed Host
+        # header is always self.host.
+        self.endpoint: Tuple[str, int] = (self.host, 443)
+        self.ssl_context: Optional[ssl.SSLContext] = None
 
-    def build(self, key: str, body: bytes, content_type: str,
-              now: Optional[float] = None) -> Tuple[str, Dict[str, str]]:
+    # -- signing ------------------------------------------------------------
+    def sign(self, method: str, path: str, query: str, body: bytes,
+             extra: Optional[Dict[str, str]] = None, now: Optional[float] = None) -> Dict[str, str]:
+        """Headers (authorization included) for one request."""
         creds = self.credentials.get()
         t = dt.datetime.fromtimestamp(time.time() if now is None else now, dt.timezone.utc)
         amz_date = t.strftime("%Y%m%dT%H%M%SZ")
         payload_hash = hashlib.sha256(body).hexdigest()
-        headers = {
-            "host": self.host,
-            "x-amz-date": amz_date,
-            "x-amz-content-sha256": payload_hash,
+        headers = {"host": self.host, "x-amz-date": amz_date, "x-amz-content-sha256": payload_hash}
+        headers.update(extra or {})
+        if creds.token:
+            headers["x-amz-security-token"] = creds.token
+        headers["authorization"] = sign_request(
+            method, self.host, path, query, headers, payload_hash,
+            creds.access_key, creds.secret_key, self.region, amz_date)
+        return headers
+
+    def build(self, key: str, body: bytes, content_type: str,
+              now: Optional[float] = None) -> Tuple[str, Dict[str, str]]:
+        """Path and signed headers of a PutObject."""
+        path = uri_encode_path(key)
+        headers = self.sign("PUT", path, "", body, {
             "x-amz-acl": "bucket-owner-full-control",
             "content-md5": base64.b64encode(hashlib.md5(body).digest()).decode("ascii"),
             "content-type": content_type,
             "content-length": str(len(body)),
-        }
-        if creds.token:
-            headers["x-amz-security-token"] = creds.token
-        path = uri_encode_path(key)
-        headers["authorization"] = sign_request(
-            "PUT", self.host, path, "", headers, payload_hash,
-            creds.access_key, creds.secret_key, self.region, amz_date)
+        }, now)
         return path, headers
 
-    def put(self, key: str, body: bytes, content_type: str = "application/gzip") -> None:
-        path, headers = self.build(key, body, content_type)
-        ctx = ssl.create_default_context()
-        conn = http.client.HTTPSConnection(self.host, 443, timeout=self.timeout, context=ctx)
+    # -- transport ----------------------------------------------------------
+    def _connection(self) -> http.client.HTTPSConnection:
+        ctx = self.ssl_context or ssl.create_default_context()
+        host, port = self.endpoint
+        return http.client.HTTPSConnection(host, port, timeout=self.timeout, context=ctx)
+
+    def _call(self, method: str, path: str, query: str, body: bytes,
+              headers: Dict[str, str]) -> Tuple[int, Dict[str, str], bytes]:
+        conn = self._connection()
         try:
-            conn.request("PUT", path, body=body, headers=headers)
+            conn.request(method, path + ("?" + query if query else ""), body=body or None,
+                         headers=headers)
             resp = conn.getresponse()
-            detail = resp.read(2048)
-            if resp.status != 200:
-                raise OSError(f"S3 PUT {resp.status}: {detail[:300]!r}")
+            data = resp.read()
+            return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
         finally:
             conn.close()
+
+    # -- operations ---------------------------------------------------------
+    def put(self, key: str, body: bytes, content_type: str = "application/gzip") -> None:
+        path, headers = self.build(key, body, content_type)
+        status, _, detail = self._call("PUT", path, "", body, headers)
+        if status != 200:
+            raise OSError(f"S3 PUT {status}: {detail[:300]!r}")
+
+    def get(self, key: str, etag: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
+        """(body, ETag), or None when the object is missing (404) or unchanged (304)."""
+        path = uri_encode_path(key)
+        extra = {"if-none-match": etag} if etag else None
+        headers = self.sign("GET", path, "", b"", extra)
+        status, rh, data = self._call("GET", path, "", b"", headers)
+        if status in (304, 404):
+            return None
+        if status != 200:
+            raise OSError(f"S3 GET {status}: {data[:300]!r}")
+        return data, rh.get("etag", "")
+
+    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> List[str]:
+        """Keys under prefix after start_after (ListObjectsV2), following
+        continuation tokens for at most LIST_MAX_PAGES pages of max_keys."""
+        keys: List[str] = []
+        token = ""
+        for _ in range(LIST_MAX_PAGES):
+            params = {"list-type": "2", "prefix": prefix, "max-keys": str(max_keys)}
+            if start_after:
+                params["start-after"] = start_after
+            if token:
+                params["continuation-token"] = token
+            query = canonical_query(params)
+            headers = self.sign("GET", "/", query, b"")
+            status, _, data = self._call("GET", "/", query, b"", headers)
+            if status != 200:
+                raise OSError(f"S3 LIST {status}: {data[:300]!r}")
+            root = ET.fromstring(data)
+            for item in root.findall(_S3_NS + "Contents"):
+                k = item.findtext(_S3_NS + "Key")
+                if k:
+                    keys.append(k)
+            token = root.findtext(_S3_NS + "NextContinuationToken") or ""
+            if root.findtext(_S3_NS + "IsTruncated") != "true" or not token:
+                break
+        return keys
+
+    def delete(self, key: str) -> None:
+        path = uri_encode_path(key)
+        headers = self.sign("DELETE", path, "", b"")
+        status, _, data = self._call("DELETE", path, "", b"", headers)
+        if status not in (200, 204, 404):
+            raise OSError(f"S3 DELETE {status}: {data[:300]!r}")
+
+
+S3Writer = S3Bucket  # the earlier name

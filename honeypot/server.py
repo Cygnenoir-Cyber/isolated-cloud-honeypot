@@ -15,10 +15,10 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import cygne_access, fingerprint
+from . import cygne_access, fingerprint, geo, intel, restore
 from .auth import OperatorAuth, load_credential
 from .config import Config
-from .handler import BODY_SAMPLE, DST, Handler
+from .handler import BODY_SAMPLE, DST, NO_BODY_SAMPLE_ROUTES, Handler
 from .store import Store, export_lines
 
 PEEK_MAX = 16 * 1024 + 5
@@ -128,19 +128,88 @@ def tls_context(cert: str, key: str) -> ssl.SSLContext:
     return ctx
 
 
-class LocalSink:
-    """Development sink: writes objects under a directory."""
+class LocalBucket:
+    """Development bucket: objects are files under root. Same methods as
+    s3.S3Bucket; the ETag is the sha256 hex of the body."""
 
     def __init__(self, root: str) -> None:
         self.root = root
 
-    def __call__(self, key: str, body: bytes) -> None:
-        path = os.path.abspath(os.path.join(self.root, *key.split("/")))
+    def _path(self, key: str) -> str:
+        base = os.path.abspath(self.root)
+        path = os.path.abspath(os.path.join(base, *key.split("/")))
+        if os.path.commonpath([base, path]) != base:
+            raise ValueError("key outside the bucket")
         if os.name == "nt":  # S3 keys are long; lift the Windows MAX_PATH limit
             path = "\\\\?\\" + path
+        return path
+
+    def put(self, key: str, body: bytes, content_type: str = "application/gzip") -> None:
+        path = self._path(key)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as fh:
             fh.write(body)
+
+    __call__ = put  # the earlier sink interface: sink(key, body)
+
+    def get(self, key: str, etag: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
+        path = self._path(key)
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as fh:
+            body = fh.read()
+        tag = hashlib.sha256(body).hexdigest()
+        if etag is not None and etag == tag:
+            return None
+        return body, tag
+
+    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> List[str]:
+        root = os.path.abspath(self.root)
+        keys: List[str] = []
+        for dirpath, _, filenames in os.walk(root):
+            for fn in filenames:
+                key = os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
+                if key.startswith(prefix) and key > start_after:
+                    keys.append(key)
+        return sorted(keys)[:max_keys * 20]
+
+    def delete(self, key: str) -> None:
+        path = self._path(key)
+        if os.path.isfile(path):
+            os.remove(path)
+
+
+LocalSink = LocalBucket  # the earlier name
+
+
+class _SinkBucket:
+    """Adapts an old-style sink(key, body) to the bucket interface: writes go
+    to the sink, reads find nothing."""
+
+    def __init__(self, sink: Callable[[str, bytes], None]) -> None:
+        self.sink = sink
+
+    def put(self, key: str, body: bytes, content_type: str = "application/gzip") -> None:
+        self.sink(key, body)
+
+    __call__ = put
+
+    def get(self, key: str, etag: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
+        return None
+
+    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> List[str]:
+        return []
+
+    def delete(self, key: str) -> None:
+        return None
+
+
+class _Job:
+    def __init__(self, name: str, interval_s: float, fn: Callable[[], Any], due: float) -> None:
+        self.name = name
+        self.interval_s = interval_s
+        self.fn = fn
+        self.due = due
 
 
 def outbox_key(account: str, region: str, now: float) -> str:
@@ -149,8 +218,13 @@ def outbox_key(account: str, region: str, now: float) -> str:
     return f"outbox/central/{t:%Y%m%dT%H%M%S}Z_{cygne_access.sortable_suffix(now)}.json.gz"
 
 
+INTEL_SLOW_S = 300.0
+INTEL_TICK_S = 15.0
+
+
 class App:
-    def __init__(self, cfg: Config, sink_factory: Optional[Callable[[str], Callable[[str, bytes], None]]] = None,
+    def __init__(self, cfg: Config, bucket_factory: Optional[Callable[[str], Any]] = None,
+                 sink_factory: Optional[Callable[[str], Callable[[str, bytes], None]]] = None,
                  auth: Optional[OperatorAuth] = None, store: Optional[Store] = None) -> None:
         self.cfg = cfg
         self.started = time.time()
@@ -161,10 +235,15 @@ class App:
         if self.auth is None and cfg.credential_path and os.path.exists(cfg.credential_path):
             username, encoded = load_credential(cfg.credential_path)
             self.auth = OperatorAuth(self.store, username, encoded)
-        if sink_factory is None:
-            sink_factory = self._default_sink_factory()
-        self.sink_factory = sink_factory
-        bucket_sink = sink_factory(cfg.regional_bucket)
+        if bucket_factory is None:
+            if sink_factory is not None:
+                factory = sink_factory
+                bucket_factory = lambda name: _SinkBucket(factory(name))  # noqa: E731
+            else:
+                bucket_factory = self._default_bucket_factory()
+        # The regional bucket: logs, captures, intel exchange, history restore.
+        self.bucket = bucket_factory(cfg.regional_bucket)
+        bucket_sink = self.bucket.put
         dests: List[cygne_access.Destination] = []
         if cfg.log_destination in ("regional", "both"):
             dests.append(cygne_access.Destination("regional", cfg.account_id, cfg.region, bucket_sink))
@@ -173,17 +252,29 @@ class App:
                                                   bucket_sink, key_fn=outbox_key))
         self.batcher = cygne_access.Batcher(dests, interval=cfg.batch_interval,
                                             on_error=self._log_error)
-        self.capture_sink = bucket_sink
-        self._export_stop = threading.Event()
-        self._export_thread: Optional[threading.Thread] = None
+        self.geo: Optional[geo.Geo] = None
+        if cfg.geo_city_db or cfg.geo_asn_db:
+            try:
+                self.geo = geo.Geo(cfg.geo_city_db, cfg.geo_asn_db)
+            except Exception as exc:  # noqa: BLE001 - run without locations
+                self._log_error("geo", exc)
+        # After an AbuseIPDB key is saved the console sets this a few minutes
+        # ahead; until then intel_sync runs on every tick instead of every 5 min.
+        self.intel_fast_until: float = 0.0
+        self.intel_state: Dict[str, str] = {}
+        self._intel_synced = 0.0
+        self._jobs: List[_Job] = []
+        self._jobs_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._jobs_thread: Optional[threading.Thread] = None
         self.listeners: List[Listener] = []
 
-    def _default_sink_factory(self) -> Callable[[str], Callable[[str, bytes], None]]:
+    def _default_bucket_factory(self) -> Callable[[str], Any]:
         if self.cfg.sink == "local":
-            return lambda bucket: LocalSink(os.path.join(self.cfg.local_dir, bucket or "bucket"))
-        from .s3 import ImdsCredentials, S3Writer
+            return lambda bucket: LocalBucket(os.path.join(self.cfg.local_dir, bucket or "bucket"))
+        from .s3 import ImdsCredentials, S3Bucket
         creds = ImdsCredentials()
-        return lambda bucket: S3Writer(bucket, self.cfg.region, creds).put
+        return lambda bucket: S3Bucket(bucket, self.cfg.region, creds)
 
     @staticmethod
     def _log_error(where: str, exc: BaseException) -> None:
@@ -229,7 +320,8 @@ class App:
         latency = (time.monotonic() - h.t0) * 1000.0
         status = h.resp_status or 400
         body = h.body or b""
-        sample = None if route == "/login" else body[:BODY_SAMPLE]
+        sample = None if route in NO_BODY_SAMPLE_ROUTES else body[:BODY_SAMPLE]
+        operator = bool(ctx.get("operator"))
         method = h.command if (h.command and cygne_access.METHOD_RE.match(h.command)) else "INVALID"
         if ctx.get("malformed"):
             method = "INVALID"
@@ -254,6 +346,7 @@ class App:
             "tls_version": tls.get("tls_version"), "tls_cipher": tls.get("tls_cipher"),
             "ja3": tls.get("ja3"), "ja3_hash": tls.get("ja3_hash"), "ja4": tls.get("ja4"),
             "sni": tls.get("sni"), "alpn": tls.get("alpn"), "tls_offered": tls.get("tls_versions"),
+            "operator": 1 if operator else 0,
         })
         kind = fingerprint.client_kind(ua_class)
         client: Dict[str, Any] = {"first_party": False}
@@ -267,6 +360,7 @@ class App:
             "ja3": tls.get("ja3_hash"), "ja4": tls.get("ja4"), "tls": tls.get("tls_version"),
             "sni": "present" if tls.get("sni") else ("absent" if tls else None),
             "canary": canary, "instance": self.cfg.instance_id,
+            "operator": "1" if operator else None,
         }
         rec = cygne_access.record(
             target=self.cfg.target, env=self.cfg.env, method=method, route=route, status=status,
@@ -293,7 +387,7 @@ class App:
                 key = (f"captures/{self.cfg.instance_id}/{t:%Y/%m/%d}/"
                        f"{table}_{t:%Y%m%dT%H%M%S}Z_{secrets.token_hex(4)}.jsonl.gz")
                 body = gzip.compress(("\n".join(export_lines(rows, table)) + "\n").encode("utf-8"))
-                self.capture_sink(key, body)
+                self.bucket.put(key, body)
                 last = int(rows[-1]["id"])
                 self.store.set_meta("exported_" + table, str(last))
                 keys.append(key)
@@ -303,15 +397,64 @@ class App:
             self.store.delete_expired_sessions(SESSION_IDLE_S, SESSION_ABSOLUTE_S, time.time())
         return keys
 
-    def _export_loop(self) -> None:
-        while not self._export_stop.wait(self.cfg.export_interval):
-            try:
-                self.export_captures()
-            except Exception as exc:  # noqa: BLE001
-                self._log_error("export", exc)
+    # -- background jobs --------------------------------------------------------
+    def add_job(self, name: str, interval_s: float, fn: Callable[[], Any]) -> None:
+        """Run fn every interval_s seconds (first run one interval from now) on
+        the single jobs thread. Exceptions are logged; the job runs again."""
+        with self._jobs_lock:
+            self._jobs.append(_Job(name, float(interval_s), fn, time.monotonic() + interval_s))
+
+    def start_jobs(self) -> None:
+        if self._jobs_thread is None:
+            self._jobs_thread = threading.Thread(target=self._jobs_loop, name="jobs", daemon=True)
+            self._jobs_thread.start()
+
+    def _jobs_loop(self) -> None:
+        while not self._stop.is_set():
+            with self._jobs_lock:
+                jobs = list(self._jobs)
+            now = time.monotonic()
+            for job in jobs:
+                if self._stop.is_set():
+                    return
+                if job.due > now:
+                    continue
+                try:
+                    job.fn()
+                except Exception as exc:  # noqa: BLE001 - a failing job never stops the others
+                    self._log_error("job " + job.name, exc)
+                job.due = time.monotonic() + job.interval_s
+            with self._jobs_lock:
+                nxt = min((j.due for j in self._jobs), default=time.monotonic() + 1.0)
+            self._stop.wait(min(1.0, max(0.01, nxt - time.monotonic())))
+
+    def _geo_job(self) -> None:
+        if self.geo is not None:
+            geo.enrich(self.store, self.geo)
+
+    def _intel_pending_job(self) -> None:
+        if self.cfg.intel_enabled:
+            intel.write_pending(self.store, self.bucket, self.cfg.instance_id, time.time())
+
+    def _intel_sync_job(self) -> None:
+        if not self.cfg.intel_enabled:
+            return
+        now = time.time()
+        if now - self._intel_synced < INTEL_SLOW_S and now >= self.intel_fast_until:
+            return
+        self._intel_synced = now
+        intel.sync_results(self.store, self.bucket, self.intel_state)
 
     # -- lifecycle ------------------------------------------------------------
     def start(self) -> None:
+        if self.store.request_count() == 0:
+            try:
+                n = restore.restore_history(self.store, self.bucket, self.cfg.max_db_age_days * 86400,
+                                            self.cfg.max_db_rows, time.time())
+                if n:
+                    print(f"restored {n} rows of history", file=sys.stderr)
+            except Exception as exc:  # noqa: BLE001 - start without history
+                self._log_error("restore", exc)
         self.listeners.append(Listener((self.cfg.bind, self.cfg.http_port), self, "http"))
         if self.cfg.tls_cert and self.cfg.tls_key:
             ctx = tls_context(self.cfg.tls_cert, self.cfg.tls_key)
@@ -320,14 +463,19 @@ class App:
             threading.Thread(target=lst.serve_forever, name="listen-" + lst.listener_name,
                              daemon=True).start()
         self.batcher.start()
-        self._export_thread = threading.Thread(target=self._export_loop, name="export", daemon=True)
-        self._export_thread.start()
+        self.add_job("export", self.cfg.export_interval, self.export_captures)
+        self.add_job("geo", 60.0, self._geo_job)
+        self.add_job("intel_pending", INTEL_SLOW_S, self._intel_pending_job)
+        self.add_job("intel_sync", INTEL_TICK_S, self._intel_sync_job)
+        self.start_jobs()
 
     def stop(self) -> None:
         for lst in self.listeners:
             lst.shutdown()
             lst.server_close()
-        self._export_stop.set()
+        self._stop.set()
+        if self._jobs_thread is not None:  # let a running export finish first
+            self._jobs_thread.join(timeout=30)
         try:
             self.batcher.close()
         except Exception as exc:  # noqa: BLE001

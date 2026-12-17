@@ -34,6 +34,19 @@ aws s3api get-object --region "$REGION" --bucket "$BUCKET" --key "$CRED_KEY" "$D
 chown honeypot:honeypot "$DATA/credential.json"
 chmod 0400 "$DATA/credential.json"
 
+# Offline location databases (DB-IP Lite), when the stack names them.
+GEO_CITY_DB="" GEO_ASN_DB=""
+if [ -n "${GEO_CITY_KEY:-}" ] && [ -n "${GEO_ASN_KEY:-}" ]; then
+  install -d -m 0750 -o root -g honeypot "$DATA/geo"
+  GEO_CITY_DB="$DATA/geo/$(basename "$GEO_CITY_KEY")"
+  GEO_ASN_DB="$DATA/geo/$(basename "$GEO_ASN_KEY")"
+  aws s3api get-object --region "$REGION" --bucket "$BUCKET" --key "$GEO_CITY_KEY" "$GEO_CITY_DB" >/dev/null
+  aws s3api get-object --region "$REGION" --bucket "$BUCKET" --key "$GEO_ASN_KEY" "$GEO_ASN_DB" >/dev/null
+  chown root:honeypot "$GEO_CITY_DB" "$GEO_ASN_DB"
+  chmod 0440 "$GEO_CITY_DB" "$GEO_ASN_DB"
+fi
+export GEO_CITY_DB GEO_ASN_DB
+
 # Self-signed P-256 certificate, made on this instance and never stored elsewhere.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 397 \
   -subj "/CN=$(hostname)" -keyout "$ETC/tls/key.pem" -out "$ETC/tls/cert.pem" 2>/dev/null
@@ -67,6 +80,9 @@ cfg = {
     "central_account_id": env.get("CENTRAL_ACCOUNT_ID", ""),
     "central_region": env.get("CENTRAL_REGION", ""),
     "sink": "s3",
+    "geo_city_db": env.get("GEO_CITY_DB", ""),
+    "geo_asn_db": env.get("GEO_ASN_DB", ""),
+    "intel_enabled": env.get("INTEL_ENABLED", "false") == "true",
 }
 with open(sys.argv[1], "w") as fh:
     json.dump(cfg, fh, indent=2)

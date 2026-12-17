@@ -36,9 +36,12 @@ from typing import Callable, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _aws import Aws, AwsError, check_stack_name  # noqa: E402
+import build_lambda  # noqa: E402
+import geo_db  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(ROOT, "cloudformation", "honeypot.yaml")
+BUILD_DIR = os.path.join(ROOT, "build")
 AMI_X86 = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 AMI_ARM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
 
@@ -56,12 +59,17 @@ SETTINGS = (
     ("bucket_prefix", "BucketNamePrefix"),
     ("retention_days", "LogRetentionDays"),
     ("log_readers", "LogReaderPrincipalArns"),
+    ("abuseipdb_daily_budget", "AbuseIpdbDailyBudget"),
 )
 
 # build_bundle(wheels_dir) -> (path, sha256)
 BundleFn = Callable[[Optional[str]], Tuple[str, str]]
 # make_credential(out_path, password_file)
 CredentialFn = Callable[[str, Optional[str]], None]
+# ensure_geo_dbs(aws, bucket, cache_dir, now) -> (city_key, asn_key), ("", "") if unavailable
+GeoFn = Callable[[Aws, str, str, datetime.datetime], Tuple[str, str]]
+# build_intel_zip(out_dir) -> (path, sha256)
+LambdaFn = Callable[[str], Tuple[str, str]]
 
 
 def say(msg: str) -> None:
@@ -88,6 +96,16 @@ def make_credential(out_path: str, password_file: Optional[str]) -> None:
         raise AwsError("making the operator credential failed")
 
 
+def daily_budget(text: str) -> int:
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if not 1 <= n <= 1000:
+        raise argparse.ArgumentTypeError("must be a whole number from 1 to 1000")
+    return n
+
+
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="deploy.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -107,6 +125,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     g.add_argument("--bucket-prefix", help="regional bucket is PREFIX-ACCOUNT-REGION")
     g.add_argument("--retention-days", help="days to keep logs in the regional bucket")
     g.add_argument("--log-readers", help="comma-separated principal ARNs allowed to read the regional logs")
+    g.add_argument("--abuseipdb-daily-budget", type=daily_budget, metavar="N",
+                   help="AbuseIPDB checks per day, 1 to 1000 (default 900)")
     a = ap.add_argument_group("actions")
     a.add_argument("--rotate-password", action="store_true",
                    help="new operator credential (replaces the instance)")
@@ -114,6 +134,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     a.add_argument("--replace", action="store_true", help="replace the instance with no other change")
     a.add_argument("--no-instance", action="store_true", help="create or update the infrastructure only")
     a.add_argument("--wheels-dir", help="pre-downloaded wheels as DIR/<arch>/*.whl")
+    a.add_argument("--no-geo", action="store_true",
+                   help="run without the offline location databases (no map, no locations)")
+    a.add_argument("--no-abuseipdb", action="store_true",
+                   help="do not create the AbuseIPDB lookup function")
     return ap.parse_args(argv)
 
 
@@ -127,7 +151,9 @@ def setting_overrides(args: argparse.Namespace) -> List[str]:
 
 def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundle,
            credential_fn: CredentialFn = make_credential,
-           now: Callable[[], datetime.datetime] = lambda: datetime.datetime.now(datetime.timezone.utc)) -> None:
+           now: Callable[[], datetime.datetime] = lambda: datetime.datetime.now(datetime.timezone.utc),
+           geo_fn: GeoFn = geo_db.ensure_geo_dbs,
+           lambda_fn: LambdaFn = build_lambda.build_intel_zip) -> None:
     check_stack_name(args.stack)
     if args.password_file and os.path.exists(args.password_file):
         raise AwsError(f"{args.password_file} already exists; pick a new path")
@@ -174,6 +200,32 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
                  "--body", bundle_path, "--content-type", "application/gzip")
         say(f"   uploaded {release_key}")
 
+    lookups: List[str] = []
+    if args.no_geo:
+        lookups += ["GeoCityDbKey=", "GeoAsnDbKey="]
+    else:
+        say("== location databases (DB-IP Lite)")
+        city_key, asn_key = geo_fn(aws, bucket, os.path.join(BUILD_DIR, "geo"), now())
+        if city_key and asn_key:
+            lookups += [f"GeoCityDbKey={city_key}", f"GeoAsnDbKey={asn_key}"]
+            say(f"   {city_key}, {asn_key}")
+        else:
+            say("   not available now; keeping the current setting")
+
+    if args.no_abuseipdb:
+        lookups.append("IntelCodeKey=")
+    else:
+        say("== AbuseIPDB lookup function code")
+        zip_path, zip_sha = lambda_fn(BUILD_DIR)
+        intel_key = f"lambda/abuseipdb-intel-{zip_sha}.zip"
+        if aws.ok("s3api", "head-object", "--bucket", bucket, "--key", intel_key):
+            say(f"   already uploaded: {intel_key}")
+        else:
+            aws.text("s3api", "put-object", "--bucket", bucket, "--key", intel_key,
+                     "--body", zip_path, "--content-type", "application/zip")
+            say(f"   uploaded {intel_key}")
+        lookups.append(f"IntelCodeKey={intel_key}")
+
     credential_key = aws.stack_param(stack, "CredentialKey")
     if args.rotate_password or not credential_key:
         say("== new operator credential")
@@ -187,6 +239,7 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
         say(f"   uploaded {credential_key} (username and argon2id hash only)")
 
     extra = [f"ReleaseKey={release_key}", f"ReleaseSha256={release_sha}", f"CredentialKey={credential_key}"]
+    extra += lookups
     if args.replace:
         extra.append("ReplacementToken=" + now().strftime("%Y%m%d%H%M%S"))
 

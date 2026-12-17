@@ -17,6 +17,8 @@ Metadata:
         Parameters: [SiteName, AppTarget, AppEnv, BucketNamePrefix, LogRetentionDays]
       - Label: {default: Log destination}
         Parameters: [LogDestination, CentralBucketName, CentralBucketRegion, CentralAccountId, CentralKmsKeyArn, LogReaderPrincipalArns]
+      - Label: {default: Requester lookups (set by scripts/deploy.py)}
+        Parameters: [GeoCityDbKey, GeoAsnDbKey, IntelCodeKey, AbuseIpdbDailyBudget]
 
 Parameters:
   ReleaseKey:
@@ -121,6 +123,27 @@ Parameters:
     Type: CommaDelimitedList
     Default: ''
     Description: Optional IAM principal ARNs allowed to read flow logs, access logs and captures from the regional bucket.
+  GeoCityDbKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9/_.-]{1,200}$'
+    Description: Key of the DB-IP City Lite MMDB in the regional bucket. Empty = no locations.
+  GeoAsnDbKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9/_.-]{1,200}$'
+    Description: Key of the DB-IP ASN Lite MMDB in the regional bucket. Empty = no networks.
+  IntelCodeKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9/_.-]{1,200}$'
+    Description: Key of the AbuseIPDB lookup function zip in the regional bucket. Empty = no function.
+  AbuseIpdbDailyBudget:
+    Type: Number
+    Default: 900
+    MinValue: 1
+    MaxValue: 1000
+    Description: AbuseIPDB checks per UTC day (the free plan allows 1000).
 
 Conditions:
   HasInstance: !And
@@ -134,6 +157,10 @@ Conditions:
     - !Condition WantsCentral
     - !Not [!Equals [!Ref CentralKmsKeyArn, '']]
   HasReaders: !Not [!Equals [!Join ['', !Ref LogReaderPrincipalArns], '']]
+  HasIntel: !Not [!Equals [!Ref IntelCodeKey, '']]
+  HasNotifications: !Or
+    - !Condition WantsCentral
+    - !Condition HasIntel
 
 Rules:
   CentralNeedsTarget:
@@ -210,11 +237,19 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: OwnBucketOnly
+          - Sid: OwnBucketObjectsOnly
             Effect: Allow
             Principal: '*'
-            Action: [s3:GetObject, s3:PutObject]
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
             Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/*'
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+          - Sid: OwnBucketListOnly
+            Effect: Allow
+            Principal: '*'
+            Action: s3:ListBucket
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
             Condition:
               StringEquals:
                 aws:PrincipalAccount: !Ref AWS::AccountId
@@ -258,22 +293,36 @@ Resources:
           - {Id: access-logs, Status: Enabled, Prefix: cygne-app-logs/, ExpirationInDays: !Ref LogRetentionDays}
           - {Id: captures, Status: Enabled, Prefix: captures/, ExpirationInDays: !Ref LogRetentionDays}
           - {Id: outbox, Status: Enabled, Prefix: outbox/, ExpirationInDays: 7}
+          - {Id: intel-pending, Status: Enabled, Prefix: intel/pending/, ExpirationInDays: 7}
           - {Id: multipart, Status: Enabled, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
       NotificationConfiguration: !If
-        - WantsCentral
+        - HasNotifications
         - LambdaConfigurations:
-            - Event: s3:ObjectCreated:*
-              Function: !GetAtt CentralForwarder.Arn
-              Filter:
-                S3Key:
-                  Rules: [{Name: prefix, Value: outbox/central/}]
+            - !If
+              - WantsCentral
+              - Event: s3:ObjectCreated:*
+                Function: !GetAtt CentralForwarder.Arn
+                Filter:
+                  S3Key:
+                    Rules: [{Name: prefix, Value: outbox/central/}]
+              - !Ref AWS::NoValue
+            - !If
+              - HasIntel
+              - Event: s3:ObjectCreated:*
+                Function: !GetAtt IntelFunction.Arn
+                Filter:
+                  S3Key:
+                    Rules: [{Name: prefix, Value: intel/config/}]
+              - !Ref AWS::NoValue
         - !Ref AWS::NoValue
       Tags:
         - Key: Purpose
           Value: honeypot-logs
-        # Orders the bucket after the invoke permission when central is on.
+        # Order the bucket after the invoke permissions of its notifications.
         - Key: ForwarderPermission
           Value: !If [WantsCentral, !Ref CentralForwarderPermission, none]
+        - Key: IntelPermission
+          Value: !If [HasIntel, !Ref IntelS3Permission, none]
 
   LogBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -296,6 +345,24 @@ Resources:
             Principal: '*'
             Action: s3:GetObject
             Resource: !Sub '${LogBucket.Arn}/operator/*'
+            Condition:
+              StringNotEquals:
+                aws:PrincipalArn: !GetAtt InstanceRole.Arn
+          # The AbuseIPDB key: written by the instance only, read by the
+          # lookup function only (nobody at all when it does not exist).
+          - Sid: IntelKeyReadByFunctionOnly
+            Effect: Deny
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub '${LogBucket.Arn}/intel/config/*'
+            Condition:
+              StringNotEquals:
+                aws:PrincipalArn: !If [HasIntel, !GetAtt IntelRole.Arn, none]
+          - Sid: IntelKeyWrittenByInstanceOnly
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${LogBucket.Arn}/intel/config/*'
             Condition:
               StringNotEquals:
                 aws:PrincipalArn: !GetAtt InstanceRole.Arn
@@ -383,6 +450,39 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/outbox/central/*'
                 Condition:
                   StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
+              - Sid: WriteIntelKeyAndPending
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/pending/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/config/*'
+                Condition:
+                  StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
+              - Sid: RemoveIntelKey
+                Effect: Allow
+                Action: s3:DeleteObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/config/*'
+                Condition:
+                  StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
+              - Sid: ReadIntelGeoAndHistory
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/results/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/status.json'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/geo/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/captures/*'
+                Condition:
+                  StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
+              - Sid: ListHistory
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+                Condition:
+                  StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
+                  StringLike: {s3:prefix: captures/*}
               - !If
                 - HasInstance
                 - Sid: ReadOwnReleaseAndCredential
@@ -445,6 +545,7 @@ Resources:
               export RELEASE_KEY='${ReleaseKey}' RELEASE_SHA256='${ReleaseSha256}' CRED_KEY='${CredentialKey}'
               export SITE_NAME='${SiteName}' APP_TARGET='${AppTarget}' APP_ENV='${AppEnv}'
               export LOG_DESTINATION='${LogDestination}' CENTRAL_ACCOUNT_ID='${CentralAccountId}' CENTRAL_REGION='${CentralBucketRegion}'
+              export GEO_CITY_KEY='${GeoCityDbKey}' GEO_ASN_KEY='${GeoAsnDbKey}' INTEL_ENABLED='${IntelEnabled}'
               work=$(mktemp -d)
               aws s3api get-object --region "$REGION" --bucket "$BUCKET" --key "$RELEASE_KEY" "$work/release.tar.gz" >/dev/null
               echo "$RELEASE_SHA256  $work/release.tar.gz" | sha256sum -c -
@@ -453,6 +554,7 @@ Resources:
               rm -rf "$work"
               exec /bin/bash /opt/honeypot/deploy/install.sh
             - Bucket: !Ref LogBucket
+              IntelEnabled: !If [HasIntel, 'true', 'false']
 
   Instance:
     Type: AWS::EC2::Instance
@@ -615,6 +717,112 @@ Resources:
     Properties:
       Action: lambda:InvokeFunction
       FunctionName: !GetAtt CentralForwarder.Arn
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+
+  # ---------------------------------------------------------------- AbuseIPDB lookups
+  # Runs outside any VPC: the honeypot never reaches the internet. It talks to
+  # the instance only through intel/ files in the regional bucket.
+  IntelLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: HasIntel
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 14
+
+  IntelRole:
+    Type: AWS::IAM::Role
+    Condition: HasIntel
+    Properties:
+      Description: AbuseIPDB lookups for the honeypot. Reads the key and pending IPs, writes results.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: abuseipdb-intel
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt IntelLogGroup.Arn
+              - Sid: ReadKeyAndPending
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/config/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/pending/*'
+              - Sid: ListPending
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+                Condition:
+                  StringLike: {s3:prefix: intel/pending/*}
+              - Sid: DeletePending
+                Effect: Allow
+                Action: s3:DeleteObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/pending/*'
+              - Sid: CacheResultsAndStatus
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/cache/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/results/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/status.json'
+
+  IntelFunction:
+    Type: AWS::Lambda::Function
+    Condition: HasIntel
+    Properties:
+      Description: Checks honeypot source IPs against AbuseIPDB with the operator's key.
+      Runtime: python3.12
+      Handler: abuseipdb_intel.handler
+      Role: !GetAtt IntelRole.Arn
+      Timeout: 120
+      MemorySize: 128
+      LoggingConfig: {LogGroup: !Ref IntelLogGroup}
+      Environment:
+        Variables:
+          BUCKET: !Sub '${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+          DAILY_BUDGET: !Ref AbuseIpdbDailyBudget
+      Code:
+        S3Bucket: !Sub '${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+        S3Key: !Ref IntelCodeKey
+
+  IntelSchedule:
+    Type: AWS::Events::Rule
+    Condition: HasIntel
+    Properties:
+      Description: Runs the AbuseIPDB lookups every 5 minutes.
+      ScheduleExpression: rate(5 minutes)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt IntelFunction.Arn
+          Id: abuseipdb-intel
+
+  IntelSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasIntel
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt IntelFunction.Arn
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt IntelSchedule.Arn
+
+  IntelS3Permission:
+    Type: AWS::Lambda::Permission
+    Condition: HasIntel
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt IntelFunction.Arn
       Principal: s3.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'

@@ -1,7 +1,9 @@
-"""SQLite storage: request captures, raw connections, lockouts, sessions."""
+"""SQLite storage: request captures, raw connections, lockouts, sessions,
+and per-IP location and AbuseIPDB results."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sqlite3
@@ -45,7 +47,8 @@ CREATE TABLE IF NOT EXISTS requests (
     ja4 TEXT,
     sni TEXT,
     alpn TEXT,
-    tls_offered TEXT
+    tls_offered TEXT,
+    operator INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
 CREATE INDEX IF NOT EXISTS requests_ip ON requests(src_ip);
@@ -85,6 +88,31 @@ CREATE TABLE IF NOT EXISTS meta (
     k TEXT PRIMARY KEY,
     v TEXT
 );
+CREATE TABLE IF NOT EXISTS ip_geo (
+    ip TEXT PRIMARY KEY,
+    country_code TEXT,
+    country_name TEXT,
+    city TEXT,
+    lat REAL,
+    lon REAL,
+    asn INTEGER,
+    as_org TEXT,
+    looked_up REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ip_intel (
+    ip TEXT PRIMARY KEY,
+    score INTEGER,
+    total_reports INTEGER,
+    distinct_users INTEGER,
+    last_reported TEXT,
+    isp TEXT,
+    usage_type TEXT,
+    domain TEXT,
+    country_code TEXT,
+    is_tor INTEGER,
+    is_whitelisted INTEGER,
+    checked_at REAL NOT NULL
+);
 """
 
 REQUEST_COLUMNS = [
@@ -93,10 +121,27 @@ REQUEST_COLUMNS = [
     "headers_json", "header_order_hash", "content_length", "body_read", "body_sha256",
     "body_sample", "status", "resp_bytes", "latency_ms", "auth", "attempted_user",
     "canary", "tls_version", "tls_cipher", "ja3", "ja3_hash", "ja4", "sni", "alpn",
-    "tls_offered",
+    "tls_offered", "operator",
 ]
 CONNECTION_COLUMNS = ["ts", "listener", "src_ip", "src_port", "kind", "detail",
                       "first_bytes", "ja3_hash", "ja4", "sni"]
+GEO_COLUMNS = ["country_code", "country_name", "city", "lat", "lon", "asn", "as_org"]
+INTEL_COLUMNS = ["score", "total_reports", "distinct_users", "last_reported", "isp",
+                 "usage_type", "domain", "country_code", "is_tor", "is_whitelisted", "checked_at"]
+# Exported as latin-1 text by row_to_export; bytes again on import.
+_BLOB_COLUMNS = ("body_sample", "first_bytes")
+
+
+def public_ip(ip: Optional[str]) -> Optional[str]:
+    """The address in canonical form when it is globally routable, else None.
+    IPv4-mapped IPv6 (::ffff:a.b.c.d) is treated as its IPv4 form."""
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return str(addr) if addr.is_global else None
 
 
 class Store:
@@ -114,6 +159,9 @@ class Store:
                 self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.executescript(SCHEMA_SQL)
+            cols = {r["name"] for r in self._db.execute("PRAGMA table_info(requests)")}
+            if "operator" not in cols:  # databases from before 1.1
+                self._db.execute("ALTER TABLE requests ADD COLUMN operator INTEGER NOT NULL DEFAULT 0")
         if path != ":memory:":
             try:
                 os.chmod(path, 0o600)
@@ -134,6 +182,7 @@ class Store:
 
     # -- captures -----------------------------------------------------------
     def add_request(self, row: Dict[str, Any]) -> int:
+        row = dict(row, operator=1 if row.get("operator") else 0)
         vals = tuple(row.get(c) for c in REQUEST_COLUMNS)
         sql = "INSERT INTO requests ({}) VALUES ({})".format(
             ",".join(REQUEST_COLUMNS), ",".join("?" * len(REQUEST_COLUMNS)))
@@ -144,6 +193,22 @@ class Store:
         sql = "INSERT INTO connections ({}) VALUES ({})".format(
             ",".join(CONNECTION_COLUMNS), ",".join("?" * len(CONNECTION_COLUMNS)))
         return int(self._exec(sql, vals).lastrowid)
+
+    def import_request(self, row: Dict[str, Any]) -> int:
+        """Insert one exported request (a row_to_export dict, as found in
+        captures/*.jsonl.gz) under a new id. Returns the new id."""
+        return self.add_request(_from_export(row))
+
+    def import_connection(self, row: Dict[str, Any]) -> int:
+        """Insert one exported connection under a new id. Returns the new id."""
+        return self.add_connection(_from_export(row))
+
+    def request_count(self) -> int:
+        return int(self._query("SELECT COUNT(*) AS n FROM requests")[0]["n"])
+
+    def query(self, sql: str, args: Tuple[Any, ...] = ()) -> List[Dict[str, Any]]:
+        """Rows as dicts. For read-only use by the console."""
+        return [dict(r) for r in self._query(sql, tuple(args))]
 
     def requests_after(self, last_id: int, limit: int = 5000) -> List[Dict[str, Any]]:
         rows = self._query("SELECT * FROM requests WHERE id > ? ORDER BY id LIMIT ?",
@@ -174,6 +239,48 @@ class Store:
                     f"ORDER BY id DESC LIMIT 1 OFFSET ?)", (max_rows,))
             self._db.execute("DELETE FROM failures WHERE ts < ?", (now - 86400,))
             self._db.execute("DELETE FROM lockouts WHERE until < ?", (now,))
+
+    # -- location and AbuseIPDB results -------------------------------------
+    def upsert_geo(self, ip: str, rec: Dict[str, Any], now: float) -> None:
+        cols = ["ip"] + GEO_COLUMNS + ["looked_up"]
+        vals = [ip] + [rec.get(c) for c in GEO_COLUMNS] + [now]
+        self._exec("INSERT OR REPLACE INTO ip_geo ({}) VALUES ({})".format(
+            ",".join(cols), ",".join("?" * len(cols))), tuple(vals))
+
+    def ips_missing_geo(self, limit: int) -> List[str]:
+        """Public source IPs (canonical form, newest first) with no ip_geo row."""
+        rows = self._query("SELECT src_ip FROM requests GROUP BY src_ip ORDER BY MAX(ts) DESC")
+        known = {r["ip"] for r in self._query("SELECT ip FROM ip_geo")}
+        out: List[str] = []
+        for r in rows:
+            ip = public_ip(r["src_ip"])
+            if ip and ip not in known:
+                known.add(ip)
+                out.append(ip)
+                if len(out) >= limit:
+                    break
+        return out
+
+    def upsert_intel(self, ip: str, rec: Dict[str, Any]) -> None:
+        """rec carries INTEL_COLUMNS; checked_at (epoch seconds) is required."""
+        cols = ["ip"] + INTEL_COLUMNS
+        vals = [ip] + [rec.get(c) for c in INTEL_COLUMNS]
+        self._exec("INSERT OR REPLACE INTO ip_intel ({}) VALUES ({})".format(
+            ",".join(cols), ",".join("?" * len(cols))), tuple(vals))
+
+    def ips_for_intel(self, since: float, fresh_after: float) -> List[Tuple[str, int]]:
+        """[(ip, requests)] of public IPs seen since `since` (operator traffic
+        excluded) with no intel result checked after `fresh_after`, busiest first."""
+        rows = self._query("SELECT src_ip, COUNT(*) AS n FROM requests WHERE ts >= ? AND operator = 0 "
+                           "GROUP BY src_ip", (since,))
+        fresh = {r["ip"] for r in self._query("SELECT ip FROM ip_intel WHERE checked_at > ?",
+                                              (fresh_after,))}
+        counts: Dict[str, int] = {}
+        for r in rows:
+            ip = public_ip(r["src_ip"])
+            if ip and ip not in fresh:
+                counts[ip] = counts.get(ip, 0) + int(r["n"])
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
 
     # -- operator console statistics --------------------------------------
     def stats(self, since: float) -> Dict[str, Any]:
@@ -242,6 +349,18 @@ class Store:
     def delete_expired_sessions(self, idle_s: float, absolute_s: float, now: float) -> None:
         self._exec("DELETE FROM sessions WHERE last_seen < ? OR created < ?",
                    (now - idle_s, now - absolute_s))
+
+
+def _from_export(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Inverse of row_to_export: headers back to headers_json, latin-1 text
+    back to bytes. The id and record_kind are dropped."""
+    out = {k: v for k, v in row.items() if k not in ("id", "record_kind", "headers")}
+    if "headers" in row:
+        out["headers_json"] = json.dumps(row["headers"], ensure_ascii=False, separators=(",", ":"))
+    for k in _BLOB_COLUMNS:
+        if isinstance(out.get(k), str):
+            out[k] = out[k].encode("latin-1")
+    return out
 
 
 def row_to_export(row: Dict[str, Any]) -> Dict[str, Any]:

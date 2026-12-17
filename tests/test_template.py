@@ -67,9 +67,22 @@ def test_no_ssh_no_key_pair_no_ssm(tpl):
 def test_s3_gateway_endpoint_limited_to_own_bucket(tpl):
     ep = res(tpl, "S3Endpoint")
     assert ep["VpcEndpointType"] == "Gateway"
-    (stmt,) = ep["PolicyDocument"]["Statement"]
-    assert stmt["Effect"] == "Allow" and sorted(stmt["Action"]) == ["s3:GetObject", "s3:PutObject"]
-    assert "${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/*" in stmt["Resource"]["Fn::Sub"]
+    objects, listing = ep["PolicyDocument"]["Statement"]
+    for stmt in (objects, listing):
+        assert stmt["Effect"] == "Allow"
+        assert stmt["Condition"] == {"StringEquals": {"aws:PrincipalAccount": {"Ref": "AWS::AccountId"}}}
+    assert objects["Resource"]["Fn::Sub"].endswith("${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/*")
+    assert listing["Resource"]["Fn::Sub"].endswith("${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}")
+
+
+def test_endpoint_policy_actions(tpl):
+    stmts = res(tpl, "S3Endpoint")["PolicyDocument"]["Statement"]
+    acts = []
+    for st in stmts:
+        acts += st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
+    assert sorted(acts) == ["s3:DeleteObject", "s3:GetObject", "s3:ListBucket", "s3:PutObject"]
+    listing = next(st for st in stmts if st["Action"] == "s3:ListBucket")
+    assert "/" not in listing["Resource"]["Fn::Sub"].split(":::")[1]
 
 
 def test_flow_logs_exact_format(tpl):
@@ -124,13 +137,90 @@ def test_instance_role_is_narrow(tpl):
         acts = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
         actions.update(acts)
         assert st["Effect"] == "Allow"
-        assert st["Condition"] == {"StringEquals": {"aws:SourceVpce": {"Ref": "S3Endpoint"}}}
+        assert st["Condition"]["StringEquals"] == {"aws:SourceVpce": {"Ref": "S3Endpoint"}}
         for r in st["Resource"]:
             assert "*" not in r["Fn::Sub"].split("${AWS::Region}")[1].split("/")[0]
-    assert actions == {"s3:PutObject", "s3:GetObject"}
-    put = next(s for s in _statements(role) if s["Action"] == "s3:PutObject")
+    assert actions == {"s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket"}
+    put = next(s for s in _statements(role) if s.get("Sid") == "WriteLogsAndCaptures")
     prefixes = sorted(r["Fn::Sub"].split("${AWS::Region}/")[1] for r in put["Resource"])
     assert prefixes == ["captures/*", "cygne-app-logs/AWSLogs/*", "outbox/central/*"]
+
+
+def _prefixes(st):
+    return sorted(r["Fn::Sub"].split("${AWS::Region}")[1].lstrip("/") for r in st["Resource"])
+
+
+def test_instance_role_intel_and_restore_statements(tpl):
+    stmts = {s["Sid"]: s for s in _statements(res(tpl, "InstanceRole"))}
+    assert set(stmts) == {"WriteLogsAndCaptures", "WriteIntelKeyAndPending", "RemoveIntelKey",
+                          "ReadIntelGeoAndHistory", "ListHistory", "ReadOwnReleaseAndCredential"}
+    vpce = {"aws:SourceVpce": {"Ref": "S3Endpoint"}}
+    for st in stmts.values():
+        assert st["Condition"]["StringEquals"] == vpce
+    assert stmts["WriteIntelKeyAndPending"]["Action"] == "s3:PutObject"
+    assert _prefixes(stmts["WriteIntelKeyAndPending"]) == ["intel/config/*", "intel/pending/*"]
+    assert stmts["RemoveIntelKey"]["Action"] == "s3:DeleteObject"
+    assert _prefixes(stmts["RemoveIntelKey"]) == ["intel/config/*"]
+    assert stmts["ReadIntelGeoAndHistory"]["Action"] == "s3:GetObject"
+    assert _prefixes(stmts["ReadIntelGeoAndHistory"]) == \
+        ["captures/*", "geo/*", "intel/results/*", "intel/status.json"]
+    listing = stmts["ListHistory"]
+    assert listing["Action"] == "s3:ListBucket" and _prefixes(listing) == [""]
+    assert listing["Condition"] == {"StringEquals": vpce, "StringLike": {"s3:prefix": "captures/*"}}
+
+
+def test_intel_resources_conditional(tpl):
+    p = tpl["Parameters"]
+    for name in ("GeoCityDbKey", "GeoAsnDbKey", "IntelCodeKey"):
+        assert p[name]["Type"] == "String" and p[name]["Default"] == ""
+        assert p[name]["AllowedPattern"] == "^$|^[A-Za-z0-9/_.-]{1,200}$"
+    assert (p["AbuseIpdbDailyBudget"]["Default"], p["AbuseIpdbDailyBudget"]["MinValue"],
+            p["AbuseIpdbDailyBudget"]["MaxValue"]) == (900, 1, 1000)
+    assert tpl["Conditions"]["HasIntel"] == {"Fn::Not": [{"Fn::Equals": [{"Ref": "IntelCodeKey"}, ""]}]}
+    names = ("IntelLogGroup", "IntelRole", "IntelFunction", "IntelSchedule",
+             "IntelSchedulePermission", "IntelS3Permission")
+    for name in names:
+        assert tpl["Resources"][name]["Condition"] == "HasIntel", name
+    fn = res(tpl, "IntelFunction")
+    assert (fn["Runtime"], fn["Handler"], fn["MemorySize"], fn["Timeout"]) == \
+        ("python3.12", "abuseipdb_intel.handler", 128, 120)
+    assert fn["Code"]["S3Key"] == {"Ref": "IntelCodeKey"}
+    assert "VpcConfig" not in fn
+    assert set(fn["Environment"]["Variables"]) == {"BUCKET", "DAILY_BUDGET"}
+    assert res(tpl, "IntelSchedule")["ScheduleExpression"] == "rate(5 minutes)"
+    assert res(tpl, "IntelLogGroup")["RetentionInDays"] == 14
+    role = {s["Sid"]: s for s in _statements(res(tpl, "IntelRole"))}
+    assert _prefixes(role["ReadKeyAndPending"]) == ["intel/config/*", "intel/pending/*"]
+    assert role["ListPending"]["Condition"] == {"StringLike": {"s3:prefix": "intel/pending/*"}}
+    assert role["DeletePending"]["Action"] == "s3:DeleteObject"
+    assert sorted(role["CacheResultsAndStatus"]["Action"]) == ["s3:GetObject", "s3:PutObject"]
+    notif = res(tpl, "LogBucket")["NotificationConfiguration"]["Fn::If"]
+    assert notif[0] == "HasNotifications"
+    central, intel = notif[1]["LambdaConfigurations"]
+    assert central["Fn::If"][0] == "WantsCentral" and intel["Fn::If"][0] == "HasIntel"
+    assert intel["Fn::If"][1]["Filter"]["S3Key"]["Rules"] == [{"Name": "prefix", "Value": "intel/config/"}]
+    tags = {t["Key"]: t["Value"] for t in res(tpl, "LogBucket")["Tags"]}
+    assert tags["IntelPermission"] == {"Fn::If": ["HasIntel", {"Ref": "IntelS3Permission"}, "none"]}
+    rules = {r.get("Id"): r for r in res(tpl, "LogBucket")["LifecycleConfiguration"]["Rules"]}
+    assert rules["intel-pending"]["Prefix"] == "intel/pending/" and rules["intel-pending"]["ExpirationInDays"] == 7
+    ud = json.dumps(res(tpl, "LaunchTemplate")["LaunchTemplateData"]["UserData"])
+    for var in ("GEO_CITY_KEY='${GeoCityDbKey}'", "GEO_ASN_KEY='${GeoAsnDbKey}'",
+                "INTEL_ENABLED='${IntelEnabled}'"):
+        assert var in ud
+
+
+def test_intel_config_bucket_denies(tpl):
+    stmts = {s.get("Sid"): s for s in res(tpl, "LogBucketPolicy")["PolicyDocument"]["Statement"]
+             if isinstance(s, dict) and "Sid" in s}
+    read = stmts["IntelKeyReadByFunctionOnly"]
+    assert (read["Effect"], read["Action"]) == ("Deny", "s3:GetObject")
+    assert read["Resource"] == {"Fn::Sub": "${LogBucket.Arn}/intel/config/*"}
+    assert read["Condition"] == {"StringNotEquals": {"aws:PrincipalArn": {
+        "Fn::If": ["HasIntel", {"Fn::GetAtt": "IntelRole.Arn"}, "none"]}}}
+    write = stmts["IntelKeyWrittenByInstanceOnly"]
+    assert (write["Effect"], write["Action"]) == ("Deny", "s3:PutObject")
+    assert write["Resource"] == {"Fn::Sub": "${LogBucket.Arn}/intel/config/*"}
+    assert write["Condition"] == {"StringNotEquals": {"aws:PrincipalArn": {"Fn::GetAtt": "InstanceRole.Arn"}}}
 
 
 def test_bucket_private_encrypted_owner_enforced(tpl):

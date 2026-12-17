@@ -46,6 +46,12 @@ class Config:
         self.max_db_age_days: float = float(g("max_db_age_days", 30))
         self.max_db_rows: int = int(g("max_db_rows", 500000))
         self.max_connections: int = int(g("max_connections", 128))
+        # Offline location databases (DB-IP Lite MMDB); empty = no lookups.
+        self.geo_city_db: str = str(g("geo_city_db", "") or "")
+        self.geo_asn_db: str = str(g("geo_asn_db", "") or "")
+        # True when the stack has the AbuseIPDB lookup function.
+        intel = g("intel_enabled", False)
+        self.intel_enabled: bool = intel if isinstance(intel, bool) else str(intel).lower() == "true"
         self.validate()
 
     def validate(self) -> None:

@@ -95,9 +95,24 @@ def overrides(call):
     return dict(x.split("=", 1) for x in call[i + 1:])
 
 
-def run_deploy(argv, cli, profile=None, made=None):
+CITY = "geo/dbip-city-lite-2026-01.mmdb"
+ASN = "geo/dbip-asn-lite-2026-01.mmdb"
+INTEL_KEY = "lambda/abuseipdb-intel-" + "cd" * 32 + ".zip"
+
+
+def run_deploy(argv, cli, profile=None, made=None, geo=(CITY, ASN), lookups=None):
     args = deploy_mod.parse_args(argv)
     aws = aws_mod.Aws(args.region, args.profile, runner=cli)
+
+    def geo_fn(aws_, bucket, cache_dir, now):
+        if lookups is not None:
+            lookups.append(("geo", bucket, now))
+        return geo
+
+    def lambda_fn(out_dir):
+        if lookups is not None:
+            lookups.append(("lambda", out_dir))
+        return __file__, "cd" * 32
 
     def bundle(wheels_dir):
         return __file__, "ab" * 32
@@ -108,7 +123,8 @@ def run_deploy(argv, cli, profile=None, made=None):
         if made is not None:
             made.append((path, password_file))
 
-    deploy_mod.deploy(args, aws, bundle_fn=bundle, credential_fn=credential, now=lambda: NOW)
+    deploy_mod.deploy(args, aws, bundle_fn=bundle, credential_fn=credential, now=lambda: NOW,
+                      geo_fn=geo_fn, lambda_fn=lambda_fn)
     return args
 
 
@@ -143,7 +159,7 @@ def test_first_run_creates_then_deploys_with_release_and_credential(capsys):
     assert "ReplacementToken" not in second
     assert len(made) == 1
     keys = [c[c.index("--key") + 1] for c in cli.named("s3api", "put-object")]
-    assert keys == [second["ReleaseKey"], second["CredentialKey"]]
+    assert keys == [second["ReleaseKey"], INTEL_KEY, second["CredentialKey"]]
     # the temporary credential file is gone afterwards
     assert not os.path.exists(made[0][0])
     assert "--capabilities" in deploys[1] and "CAPABILITY_IAM" in deploys[1]
@@ -292,3 +308,46 @@ def test_failed_credentials_stop_before_anything_else():
     with pytest.raises(aws_mod.AwsError, match="profile mss"):
         run_deploy(BASE + ["--profile", "mss"], cli)
     assert len(cli.calls) == 1
+
+
+def test_lookups_pass_geo_and_function_keys():
+    cli = FakeCli(stack_exists=True, credential_key="operator/c.json")
+    seen = []
+    run_deploy(BASE + ["--abuseipdb-daily-budget", "500"], cli, lookups=seen)
+    ov = overrides(cli.named("cloudformation", "deploy")[0])
+    assert ov["GeoCityDbKey"] == CITY and ov["GeoAsnDbKey"] == ASN
+    assert ov["IntelCodeKey"] == INTEL_KEY
+    assert ov["AbuseIpdbDailyBudget"] == "500"
+    assert seen[0] == ("geo", "honeypot-logs-123456789012-eu-north-1", NOW) and seen[1][0] == "lambda"
+    put = [c for c in cli.named("s3api", "put-object") if INTEL_KEY in c]
+    assert put and put[0][put[0].index("--content-type") + 1] == "application/zip"
+
+
+def test_geo_unavailable_keeps_current_setting():
+    cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
+    run_deploy(BASE, cli, geo=("", ""))
+    ov = overrides(cli.named("cloudformation", "deploy")[0])
+    assert "GeoCityDbKey" not in ov and "GeoAsnDbKey" not in ov
+    assert ov["IntelCodeKey"] == INTEL_KEY
+
+
+def test_no_geo_and_no_abuseipdb_clear_the_keys():
+    cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
+    seen = []
+    run_deploy(BASE + ["--no-geo", "--no-abuseipdb"], cli, lookups=seen)
+    ov = overrides(cli.named("cloudformation", "deploy")[0])
+    assert ov["GeoCityDbKey"] == "" and ov["GeoAsnDbKey"] == "" and ov["IntelCodeKey"] == ""
+    assert seen == []
+
+
+@pytest.mark.parametrize("bad", ["0", "1001", "many"])
+def test_daily_budget_range(bad, capsys):
+    with pytest.raises(SystemExit):
+        deploy_mod.parse_args(BASE + ["--abuseipdb-daily-budget", bad])
+
+
+def test_default_hooks_are_the_script_modules():
+    import inspect
+    params = inspect.signature(deploy_mod.deploy).parameters
+    assert params["geo_fn"].default is sys.modules["geo_db"].ensure_geo_dbs
+    assert params["lambda_fn"].default is sys.modules["build_lambda"].build_intel_zip
