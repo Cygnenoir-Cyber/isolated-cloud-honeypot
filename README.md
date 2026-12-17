@@ -43,8 +43,8 @@ honeypot/                 the app (Python 3.9+, standard library + argon2-cffi)
 cloudformation/           honeypot.yaml: the whole stack, one template
 deploy/                   install.sh and the systemd unit run on the instance,
                           instance-wheels.lock (pinned argon2 wheels)
-scripts/                  deploy.sh, rotate-password.sh, destroy.sh,
-                          build_bundle.py, make_credential.py, run_local.py
+scripts/                  deploy.py, destroy.py, build_bundle.py,
+                          make_credential.py, run_local.py
 schemas/                  cygne.access/1 JSON schemas (record and file)
 tests/                    pytest suite
 docs/design.md            design decisions
@@ -54,19 +54,34 @@ docs/design.md            design decisions
 
 On the machine you deploy from:
 
-* AWS CLI v2, with credentials for the target account (admin or equivalent:
-  the stack creates a VPC, IAM roles, an S3 bucket, an instance and
-  optionally a Lambda function).
+* AWS CLI v2 on `PATH`, with credentials for the target account (admin or
+  equivalent: the stack creates a VPC, IAM roles, an S3 bucket, an instance
+  and optionally a Lambda function).
 * Python 3.9 or newer with `argon2-cffi` (`pip install argon2-cffi`) and pip.
   The deploy script downloads the instance's wheels from PyPI and checks
   their SHA-256 against `deploy/instance-wheels.lock`.
-* Bash (Linux, macOS, WSL or Git Bash on Windows).
+
+No shell is needed: the scripts are Python and run the same in PowerShell,
+cmd, bash or zsh. On Windows use `python` (or `py`); on macOS and Linux
+`python3` if `python` is not Python 3.
+
+### AWS credentials and profiles
+
+Every script takes `--profile NAME` and passes it to each AWS CLI call. Any
+profile in `~/.aws/config` (`%USERPROFILE%\.aws\config` on Windows) works,
+IAM Identity Center (SSO) profiles included; sign in first with
+`aws sso login --profile NAME`. Without `--profile` the CLI uses the
+`AWS_PROFILE` environment variable, then the default profile. The deploy
+script prints the account it is about to use before changing anything.
 
 ## Deploy
 
-```bash
-scripts/deploy.sh --stack honeypot --region eu-north-1
+```powershell
+python scripts/deploy.py --stack honeypot --region eu-north-1 --profile my-profile
 ```
+
+Leave out `--profile` to use `AWS_PROFILE` or the default profile. Run
+`python scripts/deploy.py --help` for every option.
 
 What happens:
 
@@ -91,12 +106,14 @@ in.
 
 ### Parameters
 
-`deploy.sh` flags map to template parameters. Omitted flags keep the stack's
+`deploy.py` flags map to template parameters. Omitted flags keep the stack's
 current value (or the default on the first run).
 
 | Flag | Parameter | Default | Meaning |
 |---|---|---|---|
+| `--stack` | (stack name) | required | CloudFormation stack name. |
 | `--region` | (stack region) | required | Where to run. Pick a region nothing else of yours uses. |
+| `--profile` | (AWS CLI) | `AWS_PROFILE`, then default | AWS CLI profile to deploy with. |
 | `--log-destination` | `LogDestination` | `regional` | `regional`, `central` or `both`. |
 | `--central-bucket` | `CentralBucketName` | | Central CloudTrail bucket in another account. |
 | `--central-region` | `CentralBucketRegion` | | Region of that bucket and its trail. |
@@ -116,14 +133,17 @@ current value (or the default on the first run).
 
 Start regional only. When you want a central platform to see the traffic:
 
-```bash
-scripts/deploy.sh --stack honeypot --region eu-north-1 \
-  --log-destination both \
-  --central-bucket <central-cloudtrail-bucket> \
-  --central-region <its region> \
-  --central-account <its 12-digit account id> \
+```powershell
+python scripts/deploy.py --stack honeypot --region eu-north-1 --profile my-profile `
+  --log-destination both `
+  --central-bucket <central-cloudtrail-bucket> `
+  --central-region <its region> `
+  --central-account <its 12-digit account id> `
   --central-kms-key <its default KMS key ARN, if any>
 ```
+
+(The backtick continues a line in PowerShell; use `\` in bash or zsh, or
+put it all on one line.)
 
 The instance never writes across accounts. It puts central-stamped files in
 `outbox/central/` of its own bucket; a small Lambda function in the stack
@@ -148,11 +168,13 @@ There is no shell access by design. Every change replaces the instance:
 
 | Task | Command |
 |---|---|
-| Ship new app code | `scripts/deploy.sh --stack honeypot --region eu-north-1` |
-| Rotate the operator password | `scripts/rotate-password.sh --stack honeypot --region eu-north-1` |
-| Fresh instance, nothing changed | `scripts/deploy.sh --stack honeypot --region eu-north-1 --replace` |
-| Change any setting | `scripts/deploy.sh ... --<flag> <value>` |
-| Remove everything but the bucket | `scripts/destroy.sh --stack honeypot --region eu-north-1` |
+| Ship new app code | `python scripts/deploy.py --stack honeypot --region eu-north-1` |
+| Rotate the operator password | `python scripts/deploy.py --stack honeypot --region eu-north-1 --rotate-password` |
+| Fresh instance, nothing changed | `python scripts/deploy.py --stack honeypot --region eu-north-1 --replace` |
+| Change any setting | `python scripts/deploy.py ... --<flag> <value>` |
+| Remove everything but the bucket | `python scripts/destroy.py --stack honeypot --region eu-north-1` |
+
+Add `--profile NAME` to any of them.
 
 The public IP changes on every replacement. SQLite on the old instance is
 gone, but its rows were exported to `captures/` every 5 minutes and on
@@ -186,7 +208,7 @@ your region.
 
 No AWS needed. Requires the `openssl` CLI.
 
-```bash
+```powershell
 pip install -r requirements-dev.txt
 python scripts/run_local.py --reset
 ```
@@ -198,7 +220,7 @@ the would-be S3 objects under `local-run/out/`, keeps SQLite in
 
 ## Tests
 
-```bash
+```powershell
 pip install -r requirements-dev.txt
 python -m pytest
 ```
@@ -212,7 +234,8 @@ argon2id parameters, per-IP and per-account lockout, CSRF, sessions; an
 end-to-end run on real HTTP and TLS listeners (no input reflected, security
 headers, HTTPS-only login, the password never stored, console escaping,
 canary replay, malformed and proxy requests, plain HTTP on 443 and TLS on 80,
-capture export); the template's security properties and `cfn-lint`; the
+capture export); the deploy and destroy scripts against a fake AWS CLI
+(call order, `--profile` on every call); the template's security properties and `cfn-lint`; the
 central forwarder's validation; Python 3.9 syntax; no dashes, account ids or
 keys in the repository.
 

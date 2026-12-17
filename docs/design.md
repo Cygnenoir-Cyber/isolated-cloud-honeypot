@@ -55,13 +55,15 @@ pinned argon2 wheels on the operator's machine, checks each against the
 SHA-256 in `deploy/instance-wheels.lock`, and ships them inside the release
 bundle. The instance unpacks them with `python3 -m zipfile`; no pip, no dnf.
 
-### IaC: one CloudFormation template and shell scripts
+### IaC: one CloudFormation template and Python scripts
 
 `cloudformation/honeypot.yaml` holds everything: VPC, public subnet, internet
 gateway, S3 gateway endpoint, security group, flow log, regional bucket and
 policy, instance role, launch template, instance, and the optional central
-forwarder. `scripts/deploy.sh` wraps `aws cloudformation deploy`. No
-Terraform, CDK or state backend to install.
+forwarder. `scripts/deploy.py` wraps `aws cloudformation deploy`. No
+Terraform, CDK or state backend to install. The scripts are Python, not
+shell, so they run unchanged on Windows, macOS and Linux; they call the AWS
+CLI without a shell and pass `--profile` through when given.
 
 ### Administration: immutable replacement, no SSH, no SSM
 
@@ -70,7 +72,7 @@ endpoints or internet egress, both ruled out). The instance is never changed
 in place. Every change (new release, password rotation, log destination,
 config) is a new launch template version, which CloudFormation answers by
 replacing the instance (`LaunchTemplate.Version` is a replacement property of
-`AWS::EC2::Instance`). `scripts/deploy.sh --replace` forces a fresh instance
+`AWS::EC2::Instance`). `scripts/deploy.py --replace` forces a fresh instance
 with no other change.
 
 What the operator sees comes out through S3 and the operator console:

@@ -1,0 +1,243 @@
+"""deploy.py and destroy.py against a fake AWS CLI: call order, flags, --profile."""
+
+from __future__ import annotations
+
+import datetime
+import importlib.util
+import json
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "scripts")
+
+
+def load(name):
+    if SCRIPTS not in sys.path:
+        sys.path.insert(0, SCRIPTS)
+    spec = importlib.util.spec_from_file_location(f"hp_script_{name}", os.path.join(SCRIPTS, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+deploy_mod = load("deploy")
+destroy_mod = load("destroy")
+aws_mod = sys.modules["_aws"]  # the very module both scripts imported
+
+NOW = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+
+
+class FakeCli:
+    """Plays the AWS CLI. State: does the stack exist, which keys are in the bucket."""
+
+    def __init__(self, stack_exists=False, credential_key="", release_uploaded=False):
+        self.calls = []
+        self.stack_exists = stack_exists
+        self.credential_key = credential_key
+        self.release_uploaded = release_uploaded
+
+    def __call__(self, argv, capture):
+        self.calls.append(list(argv))
+        assert argv[0] == "aws"
+        args = argv[argv.index("--region") + 2:]
+        if "--profile" in args[:2]:
+            args = args[2:]
+        cmd = tuple(args[:2])
+        if cmd == ("sts", "get-caller-identity"):
+            return 0, "123456789012\n", ""
+        if cmd == ("ec2", "describe-managed-prefix-lists"):
+            return 0, "pl-0abc123\r\n", ""
+        if cmd == ("cloudformation", "describe-stacks"):
+            if not self.stack_exists:
+                return 254, "", "Stack with id x does not exist"
+            query = args[args.index("--query") + 1] if "--query" in args else ""
+            if "BucketName" in query:
+                return 0, "honeypot-logs-123456789012-eu-north-1\n", ""
+            if "CredentialKey" in query:
+                return 0, (self.credential_key or "None") + "\n", ""
+            return 0, "", ""
+        if cmd == ("cloudformation", "deploy"):
+            self.stack_exists = True
+            return 0, "", ""
+        if cmd == ("s3api", "head-object"):
+            return (0, "{}", "") if self.release_uploaded else (254, "", "Not Found")
+        if cmd == ("s3api", "put-object"):
+            body = args[args.index("--body") + 1]
+            assert os.path.isfile(body), body
+            return 0, '"etag"\n', ""
+        if cmd[0] == "cloudformation" and cmd[1] in ("delete-stack", "wait"):
+            return 0, "", ""
+        raise AssertionError(f"unexpected call {argv}")
+
+    def named(self, *cmd):
+        return [c for c in self.calls if tuple(self.strip(c)[:len(cmd)]) == cmd]
+
+    @staticmethod
+    def strip(argv):
+        args = argv[argv.index("--region") + 2:]
+        return args[2:] if args[:1] == ["--profile"] else args
+
+
+def overrides(call):
+    i = call.index("--parameter-overrides")
+    return dict(x.split("=", 1) for x in call[i + 1:])
+
+
+def run_deploy(argv, cli, profile=None, made=None):
+    args = deploy_mod.parse_args(argv)
+    aws = aws_mod.Aws(args.region, args.profile, runner=cli)
+
+    def bundle(wheels_dir):
+        return __file__, "ab" * 32
+
+    def credential(path, password_file):
+        with open(path, "w") as fh:
+            json.dump({"username": "op-test", "hash": "x"}, fh)
+        if made is not None:
+            made.append((path, password_file))
+
+    deploy_mod.deploy(args, aws, bundle_fn=bundle, credential_fn=credential, now=lambda: NOW)
+    return args
+
+
+BASE = ["--stack", "honeypot", "--region", "eu-north-1"]
+
+
+def test_profile_goes_on_every_call():
+    cli = FakeCli()
+    run_deploy(BASE + ["--profile", "honeypot-admin"], cli)
+    assert cli.calls
+    for call in cli.calls:
+        assert call[:5] == ["aws", "--region", "eu-north-1", "--profile", "honeypot-admin"], call
+
+
+def test_no_profile_leaves_the_cli_default():
+    cli = FakeCli()
+    run_deploy(BASE, cli)
+    assert all("--profile" not in c for c in cli.calls)
+
+
+def test_first_run_creates_then_deploys_with_release_and_credential(capsys):
+    cli = FakeCli()
+    made = []
+    run_deploy(BASE, cli, made=made)
+    deploys = cli.named("cloudformation", "deploy")
+    assert len(deploys) == 2
+    first, second = overrides(deploys[0]), overrides(deploys[1])
+    assert first == {"S3PrefixListId": "pl-0abc123"}  # no instance yet
+    assert second["ReleaseKey"] == "releases/" + "ab" * 32 + ".tar.gz"
+    assert second["ReleaseSha256"] == "ab" * 32
+    assert second["CredentialKey"].startswith("operator/credential-20260102T030405Z-")
+    assert "ReplacementToken" not in second
+    assert len(made) == 1
+    keys = [c[c.index("--key") + 1] for c in cli.named("s3api", "put-object")]
+    assert keys == [second["ReleaseKey"], second["CredentialKey"]]
+    # the temporary credential file is gone afterwards
+    assert not os.path.exists(made[0][0])
+    assert "--capabilities" in deploys[1] and "CAPABILITY_IAM" in deploys[1]
+
+
+def test_update_keeps_credential_and_skips_uploaded_release():
+    cli = FakeCli(stack_exists=True, credential_key="operator/credential-old.json", release_uploaded=True)
+    made = []
+    run_deploy(BASE, cli, made=made)
+    deploys = cli.named("cloudformation", "deploy")
+    assert len(deploys) == 1
+    assert overrides(deploys[0])["CredentialKey"] == "operator/credential-old.json"
+    assert made == []
+    assert cli.named("s3api", "put-object") == []
+
+
+def test_rotate_password_makes_a_new_credential(tmp_path):
+    cli = FakeCli(stack_exists=True, credential_key="operator/credential-old.json", release_uploaded=True)
+    made = []
+    pw = str(tmp_path / "pw.txt")
+    run_deploy(BASE + ["--rotate-password", "--password-file", pw], cli, made=made)
+    assert made and made[0][1] == pw
+    key = overrides(cli.named("cloudformation", "deploy")[0])["CredentialKey"]
+    assert key != "operator/credential-old.json" and key.startswith("operator/credential-")
+
+
+def test_password_file_must_not_exist(tmp_path):
+    pw = tmp_path / "pw.txt"
+    pw.write_text("x")
+    with pytest.raises(aws_mod.AwsError):
+        run_deploy(BASE + ["--rotate-password", "--password-file", str(pw)], FakeCli(stack_exists=True))
+
+
+def test_replace_adds_a_token():
+    cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
+    run_deploy(BASE + ["--replace"], cli)
+    assert overrides(cli.named("cloudformation", "deploy")[0])["ReplacementToken"] == "20260102030405"
+
+
+def test_no_instance_clears_release():
+    cli = FakeCli(stack_exists=True)
+    run_deploy(BASE + ["--no-instance"], cli)
+    ov = overrides(cli.named("cloudformation", "deploy")[0])
+    assert ov["ReleaseKey"] == "" and ov["CredentialKey"] == ""
+    assert cli.named("s3api", "put-object") == []
+
+
+def test_settings_map_to_parameters():
+    cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
+    run_deploy(BASE + ["--log-destination", "both", "--central-bucket", "central-trail",
+                       "--central-region", "us-east-1", "--central-account", "111111111111",
+                       "--central-kms-key", "arn:aws:kms:us-east-1:111111111111:key/abc",
+                       "--instance-type", "t4g.micro", "--site-name", "Acme Data Exchange",
+                       "--retention-days", "30"], cli)
+    ov = overrides(cli.named("cloudformation", "deploy")[0])
+    assert ov["LogDestination"] == "both"
+    assert ov["CentralBucketName"] == "central-trail"
+    assert ov["CentralBucketRegion"] == "us-east-1"
+    assert ov["CentralAccountId"] == "111111111111"
+    assert ov["InstanceType"] == "t4g.micro"
+    assert ov["ImageId"].endswith("arm64")
+    assert ov["SiteName"] == "Acme Data Exchange"  # one argv item, no shell splitting
+    assert ov["LogRetentionDays"] == "30"
+
+
+def test_x86_instance_type_picks_x86_image():
+    cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
+    run_deploy(BASE + ["--instance-type", "t3.micro"], cli)
+    assert overrides(cli.named("cloudformation", "deploy")[0])["ImageId"].endswith("x86_64")
+
+
+@pytest.mark.parametrize("argv", [
+    ["--stack", "bad name", "--region", "eu-north-1"],
+    ["--stack", "honeypot", "--region", "Europe"],
+    ["--stack", "honeypot", "--region", "eu-north-1", "--profile", "has space"],
+], ids=["stack", "region", "profile"])
+def test_bad_names_are_refused_before_any_call(argv):
+    cli = FakeCli()
+    with pytest.raises(aws_mod.AwsError):
+        run_deploy(argv, cli)
+    assert cli.calls == []
+
+
+def test_missing_aws_cli_is_a_clear_error(monkeypatch):
+    monkeypatch.setattr(aws_mod.shutil, "which", lambda name: None)
+    with pytest.raises(aws_mod.AwsError, match="AWS CLI"):
+        aws_mod.subprocess_runner(["aws", "sts", "get-caller-identity"], True)
+
+
+def test_destroy_needs_the_typed_stack_name(capsys):
+    cli = FakeCli(stack_exists=True)
+    aws = aws_mod.Aws("eu-north-1", "honeypot-admin", runner=cli)
+    assert destroy_mod.destroy("honeypot", aws, ask=lambda prompt: "nope") is False
+    assert cli.named("cloudformation", "delete-stack") == []
+    assert destroy_mod.destroy("honeypot", aws, ask=lambda prompt: "honeypot") is True
+    assert len(cli.named("cloudformation", "delete-stack")) == 1
+    assert len(cli.named("cloudformation", "wait")) == 1
+    assert all(c[3:5] == ["--profile", "honeypot-admin"] for c in cli.calls)
+    assert "--profile honeypot-admin" in capsys.readouterr().out
+
+
+def test_help_runs_without_aws(capsys):
+    with pytest.raises(SystemExit) as exc:
+        deploy_mod.parse_args(["--help"])
+    assert exc.value.code == 0
+    assert "--profile" in capsys.readouterr().out

@@ -32,10 +32,17 @@ def read(rel):
         return fh.read()
 
 
-def test_app_parses_as_python_39():
-    for name in sorted(os.listdir(os.path.join(ROOT, "honeypot"))):
+@pytest.mark.parametrize("folder", ["honeypot", "scripts"])
+def test_code_parses_as_python_39(folder):
+    for name in sorted(os.listdir(os.path.join(ROOT, folder))):
         if name.endswith(".py"):
-            ast.parse(read(os.path.join("honeypot", name)), filename=name, feature_version=(3, 9))
+            ast.parse(read(os.path.join(folder, name)), filename=name, feature_version=(3, 9))
+
+
+def test_no_shell_scripts_needed_on_the_operator_machine():
+    # Only the instance (Amazon Linux) runs shell; deploy tooling is Python.
+    shell = [f for f in tracked_files() if f.endswith(".sh")]
+    assert shell == ["deploy/install.sh"], shell
 
 
 def test_no_em_or_en_dashes_anywhere():

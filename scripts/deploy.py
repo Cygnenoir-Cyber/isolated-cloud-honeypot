@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Deploy or update the isolated cloud honeypot with your own AWS credentials.
+
+    python scripts/deploy.py --stack honeypot --region eu-north-1 [--profile NAME] [options]
+
+Works the same on Windows (PowerShell or cmd), macOS and Linux. Needs the
+AWS CLI v2 on PATH and Python 3.9+ with argon2-cffi.
+
+First run: creates the stack without an instance (VPC, bucket, flow logs),
+makes the operator credential, uploads the release bundle and the credential
+to the new bucket, then updates the stack so the instance boots. Later runs:
+build the bundle again (same bytes, same key if nothing changed) and update
+the stack. Any change to the release, credential or configuration replaces
+the instance.
+
+Credentials: --profile NAME uses that AWS CLI profile (from
+~/.aws/config or %USERPROFILE%\\.aws\\config, SSO profiles included). Without
+it the CLI uses AWS_PROFILE, then the default profile.
+
+Options other than --stack and --region are optional; omitted settings keep
+the stack's current value (the template default on the first run).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+from importlib.util import find_spec
+from typing import Callable, List, Optional, Tuple
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _aws import Aws, AwsError, check_stack_name  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATE = os.path.join(ROOT, "cloudformation", "honeypot.yaml")
+AMI_X86 = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+AMI_ARM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+
+# flag -> template parameter
+SETTINGS = (
+    ("log_destination", "LogDestination"),
+    ("central_bucket", "CentralBucketName"),
+    ("central_region", "CentralBucketRegion"),
+    ("central_account", "CentralAccountId"),
+    ("central_kms_key", "CentralKmsKeyArn"),
+    ("instance_type", "InstanceType"),
+    ("site_name", "SiteName"),
+    ("target", "AppTarget"),
+    ("env", "AppEnv"),
+    ("bucket_prefix", "BucketNamePrefix"),
+    ("retention_days", "LogRetentionDays"),
+    ("log_readers", "LogReaderPrincipalArns"),
+)
+
+# build_bundle(wheels_dir) -> (path, sha256)
+BundleFn = Callable[[Optional[str]], Tuple[str, str]]
+# make_credential(out_path, password_file)
+CredentialFn = Callable[[str, Optional[str]], None]
+
+
+def say(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def build_bundle(wheels_dir: Optional[str]) -> Tuple[str, str]:
+    cmd = [sys.executable, os.path.join(ROOT, "scripts", "build_bundle.py")]
+    if wheels_dir:
+        cmd += ["--wheels-dir", wheels_dir]
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    if p.returncode != 0:
+        raise AwsError("building the release bundle failed")
+    info = json.loads(p.stdout.strip().splitlines()[-1])
+    return info["path"], info["sha256"]
+
+
+def make_credential(out_path: str, password_file: Optional[str]) -> None:
+    cmd = [sys.executable, os.path.join(ROOT, "scripts", "make_credential.py"), "--out", out_path]
+    if password_file:
+        cmd += ["--password-file", password_file]
+    # stderr stays on the terminal: that is where the password is shown once.
+    if subprocess.run(cmd).returncode != 0:
+        raise AwsError("making the operator credential failed")
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog="deploy.py", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--stack", required=True, help="CloudFormation stack name")
+    ap.add_argument("--region", required=True, help="region to deploy into")
+    ap.add_argument("--profile", help="AWS CLI profile (default: AWS_PROFILE, then the default profile)")
+    g = ap.add_argument_group("settings (template parameters)")
+    g.add_argument("--log-destination", choices=("regional", "central", "both"))
+    g.add_argument("--central-bucket", help="central CloudTrail bucket (another account)")
+    g.add_argument("--central-region", help="region of that bucket and its trail")
+    g.add_argument("--central-account", help="12-digit account id of that trail")
+    g.add_argument("--central-kms-key", help="default encryption key ARN of that bucket (if SSE-KMS)")
+    g.add_argument("--instance-type", choices=("t2.micro", "t3.micro", "t3.small", "t4g.micro", "t4g.small"))
+    g.add_argument("--site-name", help="fictional product name on the public UI")
+    g.add_argument("--target", help="cygne.access/1 target (default honeypot)")
+    g.add_argument("--env", help="cygne.access/1 env (default prod)")
+    g.add_argument("--bucket-prefix", help="regional bucket is PREFIX-ACCOUNT-REGION")
+    g.add_argument("--retention-days", help="days to keep logs in the regional bucket")
+    g.add_argument("--log-readers", help="comma-separated principal ARNs allowed to read the regional logs")
+    a = ap.add_argument_group("actions")
+    a.add_argument("--rotate-password", action="store_true",
+                   help="new operator credential (replaces the instance)")
+    a.add_argument("--password-file", help="write a new password to this file instead of the terminal")
+    a.add_argument("--replace", action="store_true", help="replace the instance with no other change")
+    a.add_argument("--no-instance", action="store_true", help="create or update the infrastructure only")
+    a.add_argument("--wheels-dir", help="pre-downloaded wheels as DIR/<arch>/*.whl")
+    return ap.parse_args(argv)
+
+
+def setting_overrides(args: argparse.Namespace) -> List[str]:
+    out = [f"{param}={getattr(args, attr)}" for attr, param in SETTINGS
+           if getattr(args, attr) is not None]
+    if args.instance_type:
+        out.append("ImageId=" + (AMI_ARM if args.instance_type.startswith("t4g.") else AMI_X86))
+    return out
+
+
+def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundle,
+           credential_fn: CredentialFn = make_credential,
+           now: Callable[[], datetime.datetime] = lambda: datetime.datetime.now(datetime.timezone.utc)) -> None:
+    check_stack_name(args.stack)
+    if args.password_file and os.path.exists(args.password_file):
+        raise AwsError(f"{args.password_file} already exists; pick a new path")
+    stack = args.stack
+    overrides = setting_overrides(args)
+
+    say("== account and region")
+    account = aws.text("sts", "get-caller-identity", "--query", "Account")
+    say(f"   account {account}, region {aws.region}, stack {stack}"
+        + (f", profile {aws.profile}" if aws.profile else ""))
+
+    prefix_list = aws.text("ec2", "describe-managed-prefix-lists",
+                           "--filters", f"Name=prefix-list-name,Values=com.amazonaws.{aws.region}.s3",
+                           "--query", "PrefixLists[0].PrefixListId")
+    if not prefix_list.startswith("pl-"):
+        raise AwsError(f"could not find the S3 prefix list in {aws.region}")
+
+    def cfn_deploy(extra: List[str]) -> None:
+        aws.stream("cloudformation", "deploy", "--stack-name", stack, "--template-file", TEMPLATE,
+                   "--capabilities", "CAPABILITY_IAM", "--no-fail-on-empty-changeset",
+                   "--parameter-overrides", f"S3PrefixListId={prefix_list}", *overrides, *extra)
+
+    if not aws.stack_exists(stack):
+        say("== creating the stack without an instance (bucket, VPC, flow logs)")
+        cfn_deploy([])
+    bucket = aws.stack_output(stack, "BucketName")
+    if not bucket:
+        raise AwsError("stack has no BucketName output")
+    say(f"   bucket {bucket}")
+
+    if args.no_instance:
+        say("== updating infrastructure only")
+        cfn_deploy(["ReleaseKey=", "ReleaseSha256=", "CredentialKey="])
+        return
+
+    say("== building the release bundle")
+    bundle_path, release_sha = bundle_fn(args.wheels_dir)
+    release_key = f"releases/{release_sha}.tar.gz"
+    if aws.ok("s3api", "head-object", "--bucket", bucket, "--key", release_key):
+        say(f"   release already uploaded: {release_key}")
+    else:
+        aws.text("s3api", "put-object", "--bucket", bucket, "--key", release_key,
+                 "--body", bundle_path, "--content-type", "application/gzip")
+        say(f"   uploaded {release_key}")
+
+    credential_key = aws.stack_param(stack, "CredentialKey")
+    if args.rotate_password or not credential_key:
+        say("== new operator credential")
+        stamp = now().strftime("%Y%m%dT%H%M%SZ")
+        credential_key = f"operator/credential-{stamp}-{secrets.token_hex(6)}.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "credential.json")
+            credential_fn(path, args.password_file)
+            aws.text("s3api", "put-object", "--bucket", bucket, "--key", credential_key,
+                     "--body", path, "--content-type", "application/json")
+        say(f"   uploaded {credential_key} (username and argon2id hash only)")
+
+    extra = [f"ReleaseKey={release_key}", f"ReleaseSha256={release_sha}", f"CredentialKey={credential_key}"]
+    if args.replace:
+        extra.append("ReplacementToken=" + now().strftime("%Y%m%d%H%M%S"))
+
+    say("== deploying (a changed release, credential or setting replaces the instance)")
+    cfn_deploy(extra)
+
+    say("== outputs")
+    aws.stream("cloudformation", "describe-stacks", "--stack-name", stack,
+               "--query", "Stacks[0].Outputs[].[OutputKey,OutputValue]", "--output", "table")
+    say("")
+    say("The instance needs a few minutes to boot. Then open the OperatorConsoleUrl")
+    say("above (self-signed certificate) and sign in with the operator credential.")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+    try:
+        if not args.no_instance and find_spec("argon2") is None:
+            raise AwsError(f"python argon2-cffi is required: {sys.executable} -m pip install argon2-cffi")
+        deploy(args, Aws(args.region, args.profile))
+    except AwsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,12 +4,12 @@ Description: >
   address (ports 80 and 443), egress limited to S3 through a gateway endpoint,
   VPC flow logs and cygne.access/1 access logs to a regional bucket, and an
   optional forwarder to a central bucket in another account. Deploy with
-  scripts/deploy.sh.
+  scripts/deploy.py.
 
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
-      - Label: {default: Release (set by scripts/deploy.sh)}
+      - Label: {default: Release (set by scripts/deploy.py)}
         Parameters: [ReleaseKey, ReleaseSha256, CredentialKey, ReplacementToken, S3PrefixListId]
       - Label: {default: Instance}
         Parameters: [InstanceType, ImageId, AzIndex, VpcCidr, SubnetCidr]
@@ -42,7 +42,7 @@ Parameters:
   S3PrefixListId:
     Type: String
     AllowedPattern: '^pl-[a-z0-9]+$'
-    Description: Managed prefix list id of com.amazonaws.<region>.s3 (deploy.sh looks it up).
+    Description: Managed prefix list id of com.amazonaws.<region>.s3 (deploy.py looks it up).
   InstanceType:
     Type: String
     Default: t3.micro
