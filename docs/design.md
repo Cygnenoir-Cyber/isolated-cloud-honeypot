@@ -185,8 +185,8 @@ Decoy API and bait: `/api/v1/status`, `/api/v1/auth/login`,
 `/api/v1/users`, `/api/v1/users/{id}`, `/api/v1/keys`, `/api/v1/admin/export`,
 `/graphql`, `/openapi.json`, `/robots.txt`, `/llms.txt`, `/sitemap.xml`,
 `/.well-known/security.txt`, `/.env`, `/.git/config`, `/admin` (HTTP Basic
-challenge), `/config.json`, `/wp-login.php`, everything else as
-`/{unmatched}`. The fake secrets are strings like
+challenge), `/config.json`; everything else is `/{unmatched}` (proxy probes
+`/{proxy}`, unparsable requests `/{malformed}` with method `INVALID`). The fake secrets are strings like
 `HONEYPOT-CANARY-<id>-NOT-A-SECRET`; `<id>` is random per instance, and any
 later request carrying it is tagged `canary=replayed` and logged with
 `auth` `forged`.
