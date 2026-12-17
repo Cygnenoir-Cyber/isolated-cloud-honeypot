@@ -1,0 +1,9 @@
+# Local development and tests. The instance itself only needs argon2-cffi,
+# shipped as pinned wheels (deploy/instance-wheels.lock).
+argon2-cffi>=23.1
+pytest>=8
+jsonschema>=4.18
+PyYAML>=6
+cfn-lint>=1.0
+# optional: lets tests compare the SigV4 signer against botocore
+botocore>=1.34

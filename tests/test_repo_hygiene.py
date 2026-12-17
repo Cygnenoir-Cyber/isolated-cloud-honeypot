@@ -1,0 +1,74 @@
+"""Repository-wide rules: Python 3.9 syntax, no dashes in UI text, no secrets or IDs."""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+import subprocess
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DASHES = {chr(0x2014), chr(0x2013)}  # em and en dash
+
+
+def tracked_files():
+    try:
+        out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT,
+                             capture_output=True, text=True, check=True).stdout
+        files = [f for f in out.splitlines() if f]
+    except (OSError, subprocess.CalledProcessError):
+        files = []
+        for d, dirs, names in os.walk(ROOT):
+            dirs[:] = [x for x in dirs if x not in (".git", "build", "local-run", "__pycache__")]
+            files += [os.path.relpath(os.path.join(d, n), ROOT) for n in names]
+    return [f for f in files if not f.endswith((".whl", ".gz", ".db", ".pyc"))
+            and os.path.exists(os.path.join(ROOT, f))]
+
+
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def test_app_parses_as_python_39():
+    for name in sorted(os.listdir(os.path.join(ROOT, "honeypot"))):
+        if name.endswith(".py"):
+            ast.parse(read(os.path.join("honeypot", name)), filename=name, feature_version=(3, 9))
+
+
+def test_no_em_or_en_dashes_anywhere():
+    for rel in tracked_files():
+        text = read(rel)
+        assert DASHES.isdisjoint(text), rel
+
+
+def test_no_account_ids_keys_or_private_keys():
+    allowed_ids = {"000000000000", "111111111111", "222222222222", "123456789012"}
+    allowed_keys = {"AKIAIOSFODNN7EXAMPLE"}  # the AWS documentation example
+    for rel in tracked_files():
+        text = read(rel)
+        for m in re.finditer(r"(?<![\w$.])\d{12}(?![\w.])", text):
+            assert m.group(0) in allowed_ids, (rel, m.group(0))
+        for m in re.finditer(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b", text):
+            assert m.group(0) in allowed_keys, (rel, m.group(0))
+        assert "-----BEGIN" not in text or rel.startswith("tests/"), rel
+        assert "$argon2id$v=19$m=" not in text or rel.startswith(("tests/", "honeypot/auth.py")), rel
+
+
+def test_fake_secrets_are_obvious_canaries():
+    from honeypot import pages
+    for doc in (pages.dotenv("abcd1234"), pages.git_config("abcd1234"), pages.config_json("abcd1234")):
+        text = doc.decode()
+        for value in re.findall(r"HONEYPOT-CANARY-[^\s\"@]+", text):
+            assert value.endswith("NOT-A-SECRET")
+        assert not re.search(r"\b(AKIA|sk-|ghp_|xox[bp]-|AIza)", text)
+
+
+def test_ui_text_has_no_dashes():
+    from honeypot import pages
+    blobs = [pages.landing("Acme"), pages.docs("Acme"), pages.login("Acme", "x" * 43, True, "n"),
+             pages.CSS, pages.llms_txt("Acme"), pages.ROBOTS]
+    for b in blobs:
+        assert DASHES.isdisjoint(b.decode("utf-8")), b[:40]
