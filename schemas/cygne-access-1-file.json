@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cygne:schema:cygne-access-1-file",
+  "title": "cygne.access/1 file",
+  "description": "The decompressed body of one .json.gz object under cygne-app-logs/: a CloudTrail-style {\"Records\": [...]} document. Each item is a cygne.access/1 record (urn:cygne:schema:cygne-access-1, docs/schemas/cygne-access-1.json). Spec: docs/open-access-log-format.md.",
+  "type": "object",
+  "required": ["Records"],
+  "properties": {
+    "Records": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "urn:cygne:schema:cygne-access-1" }
+    }
+  }
+}

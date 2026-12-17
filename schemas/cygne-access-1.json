@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cygne:schema:cygne-access-1",
+  "title": "cygne.access/1 record",
+  "description": "One HTTP request in the Cygne open access log format, wrapped in a CloudTrail-style envelope. A file holds {\"Records\": [record, ...]} (see cygne-access-1-file.json). Keep each serialized record under 64 KB. Spec: docs/open-access-log-format.md.",
+  "type": "object",
+  "required": [
+    "eventVersion",
+    "eventTime",
+    "eventSource",
+    "eventName",
+    "eventType",
+    "eventID",
+    "sourceIPAddress",
+    "recipientAccountId",
+    "awsRegion",
+    "additionalEventData"
+  ],
+  "properties": {
+    "eventVersion": {
+      "description": "CloudTrail envelope version. Always 1.08.",
+      "const": "1.08"
+    },
+    "eventTime": {
+      "description": "When the request finished, UTC, ISO 8601 with a Z suffix.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+    },
+    "eventSource": {
+      "description": "The marker that tells the platform this is a cygne.access record. Must be access.cygne.",
+      "const": "access.cygne"
+    },
+    "eventName": {
+      "description": "\"<METHOD> <route>\": the upper-case method, one space, then the route TEMPLATE (never the raw path). Must equal additionalEventData.cygne.method + ' ' + additionalEventData.cygne.route.",
+      "type": "string",
+      "pattern": "^[A-Z]+ \\S.*$",
+      "maxLength": 2100
+    },
+    "eventType": {
+      "description": "Always CygneAppAccess.",
+      "const": "CygneAppAccess"
+    },
+    "eventID": {
+      "description": "Unique id for this record (a UUID v4 is recommended). Used for de-duplication.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "sourceIPAddress": {
+      "description": "The client IP as the app saw it. Behind a proxy or load balancer take it from X-Forwarded-For, not the socket peer.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "userAgent": {
+      "description": "The client User-Agent header. Must not carry secrets.",
+      "type": "string",
+      "maxLength": 1024
+    },
+    "recipientAccountId": {
+      "description": "The 12-digit AWS account id in the S3 key (the account that owns the CloudTrail bucket).",
+      "type": "string",
+      "pattern": "^\\d{12}$"
+    },
+    "awsRegion": {
+      "description": "The region in the S3 key.",
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "errorCode": {
+      "description": "The HTTP status as a string. Present only when status >= 400, absent otherwise.",
+      "type": "string",
+      "pattern": "^[0-9]{3}$"
+    },
+    "additionalEventData": {
+      "type": "object",
+      "required": ["cygne"],
+      "properties": {
+        "cygne": { "$ref": "#/$defs/cygne" }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "additionalEventData": {
+        "properties": {
+          "cygne": {
+            "properties": { "status": { "type": "integer", "minimum": 400 } }
+          }
+        }
+      }
+    }
+  },
+  "then": { "required": ["errorCode"] },
+  "else": { "not": { "required": ["errorCode"] } },
+  "$defs": {
+    "cygne": {
+      "type": "object",
+      "required": ["schema", "target", "method", "route", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "description": "Format version marker.",
+          "const": "cygne.access/1"
+        },
+        "target": {
+          "description": "Routing key: the app or external API this record belongs to. Every record is attributed to this target and its calibration on the platform.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+        },
+        "surface": {
+          "description": "Kind of surface. Use app_api.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "env": {
+          "description": "Deployment environment, for example prod, staging.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "method": {
+          "description": "HTTP method, upper case.",
+          "type": "string",
+          "pattern": "^[A-Z]+$",
+          "maxLength": 16
+        },
+        "route": {
+          "description": "Route TEMPLATE as declared in the router, for example /api/v1/orders/{id}.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "path": {
+          "description": "Raw request path, without the query string.",
+          "type": "string",
+          "maxLength": 4096
+        },
+        "query": {
+          "description": "Raw query string without the leading '?', token-like values replaced with REDACTED.",
+          "type": "string",
+          "maxLength": 4096
+        },
+        "status": {
+          "description": "HTTP response status.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "latency_ms": {
+          "description": "Time to serve the request, milliseconds.",
+          "type": "number",
+          "minimum": 0
+        },
+        "bytes": {
+          "description": "Response body size in bytes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "user": {
+          "description": "Authenticated user identifier (email, user id). Omit for anonymous requests.",
+          "type": "string",
+          "maxLength": 256
+        },
+        "auth": {
+          "description": "Outcome of authentication: ok (valid credential), none (no credential presented), failed (wrong password, expired or unknown token), forged (signature or tamper check failed).",
+          "enum": ["ok", "none", "failed", "forged"]
+        },
+        "actor": {
+          "description": "Stable pseudonymous id for the caller (session id hash, API key id). Never the secret itself.",
+          "type": "string",
+          "maxLength": 256
+        },
+        "public_ip": {
+          "description": "Optional extra IP, for example the edge or egress address.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "geo": { "$ref": "#/$defs/geo" },
+        "client": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "first_party": {
+              "description": "true when the caller is your own frontend or service.",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "Name of the calling client, for example orders-web.",
+              "type": "string",
+              "maxLength": 128
+            },
+            "kind": {
+              "description": "What kind of client made the call. integration = a sanctioned third-party connector.",
+              "enum": ["browser", "mobile", "service", "integration", "cli"]
+            }
+          }
+        },
+        "access": { "$ref": "#/$defs/access" },
+        "dst": {
+          "description": "Optional override for the destination class of the route.",
+          "enum": ["auth", "identity", "config", "export", "read", "write"]
+        },
+        "tags": {
+          "description": "Free-form labels: an OBJECT of string to string, never a list.",
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": { "maxLength": 64 },
+          "additionalProperties": { "type": "string", "maxLength": 256 }
+        }
+      }
+    },
+    "access": {
+      "description": "What the app's own access control decided for this request. Lets the platform tell sanctioned use (IdP session, expected role, MFA) from probing, so regular use is never scored as an attack.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "description": "The app's authorization decision. deny = the request was authenticated but not permitted.",
+          "enum": ["allow", "deny"]
+        },
+        "session": {
+          "description": "interactive = a person, service = a backend-to-backend call, automation = a scheduled job or bot you run.",
+          "enum": ["interactive", "service", "automation"]
+        },
+        "idp": {
+          "description": "Identity provider that issued the session, lower case, for example okta, entra, google, auth0.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,31}$"
+        },
+        "role": { "description": "Role or group the decision used.", "type": "string", "maxLength": 64 },
+        "policy": { "description": "Policy or rule id that decided.", "type": "string", "maxLength": 80 },
+        "scopes": { "description": "Granted scopes, space separated.", "type": "string", "maxLength": 200 },
+        "mfa": { "description": "true when the session passed MFA.", "type": "boolean" },
+        "expected": {
+          "description": "true when this caller is expected on this route (a known integration, an allow-listed job).",
+          "type": "boolean"
+        }
+      }
+    },
+    "geo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "country": {
+          "description": "ISO 3166-1 alpha-2 country code, upper case.",
+          "type": "string",
+          "pattern": "^[A-Z]{2}$"
+        },
+        "region": { "type": "string", "maxLength": 64 },
+        "city": { "type": "string", "maxLength": 128 },
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lon": { "type": "number", "minimum": -180, "maximum": 180 },
+        "asn": {
+          "description": "Autonomous system number as AS<n>.",
+          "type": "string",
+          "pattern": "^AS[0-9]+$"
+        }
+      }
+    }
+  }
+}
