@@ -29,7 +29,7 @@ Runner = Callable[[Sequence[str], str], Tuple[int, str]]
 def run_git(args: Sequence[str], cwd: str) -> Tuple[int, str]:
     try:
         p = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True)
+                           stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     except OSError:
         return 127, ""
     return p.returncode, p.stdout
@@ -103,7 +103,7 @@ def main(argv: Optional[List[str]] = None, runner: Optional[Runner] = None,
         print("Get the project with git, then run this script from the clone:")
         print("  git clone " + CLONE_URL)
         return 1
-    rc, out = git(["status", "--porcelain"], root)
+    rc, out = git(["status", "--porcelain", "--untracked-files=no"], root)
     if rc != 0:
         return fail("git status failed: " + out.strip())
     if out.strip():
@@ -117,6 +117,14 @@ def main(argv: Optional[List[str]] = None, runner: Optional[Runner] = None,
     if args.ref:
         rc, out = git(["checkout", args.ref], root)
     else:
+        if git(["symbolic-ref", "-q", "HEAD"], root)[0] != 0:
+            # Detached (an earlier --ref): go back to the main branch first.
+            rc, out = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], root)
+            branch = out.strip().split("/", 1)[-1] if rc == 0 and out.strip() else "main"
+            rc, out = git(["switch", branch], root)
+            if rc != 0:
+                return fail(f"HEAD is detached and could not switch to {branch}; "
+                            f"run git switch {branch} or pass --ref: " + out.strip())
         rc, out = git(["merge", "--ff-only", "@{u}"], root)
     if rc != 0:
         return fail("could not move to the new source: " + out.strip())

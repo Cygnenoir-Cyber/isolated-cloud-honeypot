@@ -8,8 +8,9 @@ CHANGELOG = "# Changelog\n\n## 1.1.0\n\n- new thing\n\n## 1.0.0\n\n- first\n"
 
 
 class Git:
-    def __init__(self, root, inside="true", dirty="", fail=None):
+    def __init__(self, root, inside="true", dirty="", fail=None, detached=False):
         self.calls, self.root, self.inside, self.dirty, self.fail = [], root, inside, dirty, fail
+        self.detached = detached
 
     def __call__(self, args, cwd):
         self.calls.append(list(args))
@@ -18,11 +19,15 @@ class Git:
             return (0, self.inside + "\n") if self.inside else (128, "fatal")
         if a[0] == "status":
             return 0, self.dirty
+        if a[0] == "symbolic-ref" and a[1] == "-q":
+            return (1, "") if self.detached else (0, "refs/heads/main\n")
+        if a[0] == "symbolic-ref":
+            return 0, "origin/main\n"
         if a[0] == "rev-parse":
             return 0, "abc123\n"
         if self.fail and a[0] == self.fail:
             return 1, "boom"
-        if a[0] in ("merge", "checkout"):
+        if a[0] in ("merge", "checkout", "switch"):
             with open(os.path.join(self.root, "honeypot", "__init__.py"), "w") as fh:
                 fh.write('__version__ = "1.1.0"\n')
         return 0, ""
@@ -90,3 +95,19 @@ def test_update_fetch_failure_and_prompt_decline(tmp_path):
     rc = update.main(["--stack", "s", "--region", "r"], runner=Git(root),
                      deploy_main=lambda a: deployed.append(a) or 0, root=root, ask=lambda p: "n")
     assert rc == 1 and not deployed
+
+
+def test_update_status_ignores_untracked(tmp_path):
+    git = Git(make_root(tmp_path))
+    update.main(["--stack", "s", "--region", "r", "--yes"], runner=git,
+                deploy_main=lambda a: 0, root=str(tmp_path))
+    assert ["status", "--porcelain", "--untracked-files=no"] in git.calls
+
+
+def test_update_after_ref_switches_back_to_main(tmp_path):
+    root = make_root(tmp_path)
+    git = Git(root, detached=True)
+    rc = update.main(["--stack", "s", "--region", "r", "--yes"], runner=git,
+                     deploy_main=lambda a: 0, root=root)
+    assert rc == 0
+    assert git.calls.index(["switch", "main"]) < git.calls.index(["merge", "--ff-only", "@{u}"])

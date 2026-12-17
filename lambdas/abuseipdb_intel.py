@@ -60,17 +60,28 @@ def _budget():
         return 900
 
 
-def _missing(exc):
+# Fixed keys this function owns. The role has s3:ListBucket only under
+# intel/pending/, so S3 answers a GET for one of these that does not exist yet
+# with 403 AccessDenied instead of 404. For these keys that means "missing".
+OWN_KEYS = (CONFIG_KEY, STATE_KEY, STATUS_KEY, RESULTS_KEY)
+
+
+def _missing(exc, key=None):
     resp = getattr(exc, "response", None) or {}
-    code = str(resp.get("Error", {}).get("Code", ""))
-    return code in ("NoSuchKey", "404", "NotFound")
+    code = str((resp.get("Error") or {}).get("Code", ""))
+    if code in ("NoSuchKey", "404", "NotFound"):
+        return True
+    if key not in OWN_KEYS:
+        return False
+    status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    return code in ("AccessDenied", "403", "Forbidden") or status == 403
 
 
 def _get(key):
     try:
         return _s3().get_object(Bucket=_bucket(), Key=key)["Body"].read()
     except Exception as exc:  # noqa: BLE001
-        if _missing(exc):
+        if _missing(exc, key):
             return None
         raise
 

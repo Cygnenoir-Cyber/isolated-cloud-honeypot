@@ -17,3 +17,6 @@ credential*.json
 # agent workspaces and mockup servers
 .superpowers/
 .claude/worktrees/
+
+# local Claude Code settings
+.claude/

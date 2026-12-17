@@ -173,6 +173,19 @@ class LocalBucket:
                     keys.append(key)
         return sorted(keys)[:max_keys * 20]
 
+    def list_prefixes(self, prefix: str) -> List[str]:
+        """Common prefixes one level below prefix, like S3Bucket.list_prefixes:
+        the directories there, e.g. "captures/i-0abc/" for "captures/"."""
+        head, _, partial = prefix.rpartition("/")
+        try:
+            path = self._path(head) if head else os.path.abspath(self.root)
+            names = os.listdir(path)
+        except (OSError, ValueError):
+            return []
+        lead = head + "/" if head else ""
+        return sorted(lead + n + "/" for n in names
+                      if n.startswith(partial) and os.path.isdir(os.path.join(path, n)))
+
     def delete(self, key: str) -> None:
         path = self._path(key)
         if os.path.isfile(path):
@@ -267,6 +280,7 @@ class App:
         self._jobs_lock = threading.Lock()
         self._stop = threading.Event()
         self._jobs_thread: Optional[threading.Thread] = None
+        self.restore_thread: Optional[threading.Thread] = None
         self.listeners: List[Listener] = []
 
     def _default_bucket_factory(self) -> Callable[[str], Any]:
@@ -339,7 +353,7 @@ class App:
             "headers_json": json_dumps(headers),
             "header_order_hash": fingerprint.header_order_hash(names) if names else None,
             "content_length": ctx.get("content_length"), "body_read": len(body),
-            "body_sha256": hashlib.sha256(body).hexdigest() if body else None,
+            "body_sha256": hashlib.sha256(body).hexdigest() if body and route not in NO_BODY_SAMPLE_ROUTES else None,
             "body_sample": sample if sample else None,
             "status": status, "resp_bytes": h.resp_bytes, "latency_ms": round(latency, 1),
             "auth": auth, "attempted_user": ctx.get("attempted_user"), "canary": canary,
@@ -378,17 +392,31 @@ class App:
         for table, getter in (("requests", self.store.requests_after),
                               ("connections", self.store.connections_after)):
             last = int(self.store.get_meta("exported_" + table, "0") or 0)
+            skip = restore.restored_id_ranges(self.store, table)
             while True:
+                for lo, hi in skip:  # jump over a block of restored rows
+                    if lo <= last < hi:
+                        last = hi
                 rows = getter(last, 5000)
                 if not rows:
                     break
+                top = int(rows[-1]["id"])
+                # Restored rows came from S3 and must not go back. Read the
+                # blocks after the rows: a block is committed with its rows,
+                # so every restored row seen here is in a block seen here.
+                skip = restore.restored_id_ranges(self.store, table)
+                rows = [r for r in rows if not any(lo < int(r["id"]) <= hi for lo, hi in skip)]
+                if not rows:
+                    last = top
+                    self.store.set_meta("exported_" + table, str(last))
+                    continue
                 now = time.time()
                 t = dt.datetime.fromtimestamp(now, dt.timezone.utc)
                 key = (f"captures/{self.cfg.instance_id}/{t:%Y/%m/%d}/"
                        f"{table}_{t:%Y%m%dT%H%M%S}Z_{secrets.token_hex(4)}.jsonl.gz")
                 body = gzip.compress(("\n".join(export_lines(rows, table)) + "\n").encode("utf-8"))
                 self.bucket.put(key, body)
-                last = int(rows[-1]["id"])
+                last = top
                 self.store.set_meta("exported_" + table, str(last))
                 keys.append(key)
         self.store.prune(self.cfg.max_db_age_days * 86400, self.cfg.max_db_rows)
@@ -446,15 +474,23 @@ class App:
         intel.sync_results(self.store, self.bucket, self.intel_state)
 
     # -- lifecycle ------------------------------------------------------------
+    def _restore_job(self) -> None:
+        """Reload recent history from S3 (see restore.py). Restored rows get
+        ids in a reserved block below later live rows, and export skips that
+        block, so nothing restored is exported again."""
+        try:
+            n = restore.restore_history(
+                self.store, self.bucket, min(self.cfg.max_db_age_days * 86400, restore.MAX_AGE_S),
+                min(self.cfg.max_db_rows, restore.MAX_ROWS), time.time())
+            if n:
+                print(f"restored {n} rows of history", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - run without history
+            self._log_error("restore", exc)
+
     def start(self) -> None:
-        if self.store.request_count() == 0:
-            try:
-                n = restore.restore_history(self.store, self.bucket, self.cfg.max_db_age_days * 86400,
-                                            self.cfg.max_db_rows, time.time())
-                if n:
-                    print(f"restored {n} rows of history", file=sys.stderr)
-            except Exception as exc:  # noqa: BLE001 - start without history
-                self._log_error("restore", exc)
+        # Decided before the listeners add live rows: restore only into an
+        # empty store (a fresh instance after an update).
+        want_restore = self.store.request_count() == 0
         self.listeners.append(Listener((self.cfg.bind, self.cfg.http_port), self, "http"))
         if self.cfg.tls_cert and self.cfg.tls_key:
             ctx = tls_context(self.cfg.tls_cert, self.cfg.tls_key)
@@ -468,6 +504,9 @@ class App:
         self.add_job("intel_pending", INTEL_SLOW_S, self._intel_pending_job)
         self.add_job("intel_sync", INTEL_TICK_S, self._intel_sync_job)
         self.start_jobs()
+        if want_restore:  # in the background: the honeypot answers meanwhile
+            self.restore_thread = threading.Thread(target=self._restore_job, name="restore", daemon=True)
+            self.restore_thread.start()
 
     def stop(self) -> None:
         for lst in self.listeners:

@@ -1,4 +1,11 @@
-"""Reload captured history from S3 into an empty database (updates keep history)."""
+"""Reload captured history from S3 into an empty database (updates keep history).
+
+The restore streams: it lists only the keys inside the age window (one
+windowed listing per instance prefix), then reads files newest first, one at
+a time, and stores each file's rows together with its "restored:<key>" mark
+in one transaction (Store.import_file). It stops at max_rows per table. The
+App runs it in a background thread after the listeners are up.
+"""
 
 from __future__ import annotations
 
@@ -6,12 +13,27 @@ import datetime as dt
 import gzip
 import json
 import re
+import sys
 from typing import Any, Dict, List, Tuple
+
+# Default caps: the App passes min(config, these).
+MAX_AGE_S = 7 * 86400
+MAX_ROWS = 100000
 
 KEY_RE = re.compile(
     r"^captures/[^/]+/(\d{4})/(\d{2})/(\d{2})/(requests|connections)_(\d{8}T\d{6}Z)_[0-9a-f]+\.jsonl\.gz$")
 BYTES_FIELDS = ("body_sample", "first_bytes")
 DROP_FIELDS = ("id", "record_kind", "headers")
+REQUIRED = {"requests": ("listener", "src_ip"), "connections": ("listener", "src_ip", "kind")}
+# Bucket list() calls return at most this many keys (s3.LIST_MAX_PAGES pages
+# of max_keys; LocalBucket matches). A listing that size may be cut short.
+LIST_KEYS = 1000
+LIST_CAP = 20 * LIST_KEYS
+LIST_ROUNDS = 50
+
+
+def _warn(msg: str) -> None:
+    print("restore: " + msg, file=sys.stderr)
 
 
 def _row_from_export(rec: Dict[str, Any]) -> Dict[str, Any]:
@@ -25,24 +47,60 @@ def _row_from_export(rec: Dict[str, Any]) -> Dict[str, Any]:
     return row
 
 
+def restored_id_ranges(store: Any, table: str) -> List[Tuple[int, int]]:
+    """Id blocks (lo, hi] that hold restored rows (lo < id <= hi), from the
+    meta "restored_ids:<table>" that Store.import_file keeps. Export skips them."""
+    out: List[Tuple[int, int]] = []
+    for part in str(store.get_meta("restored_ids:" + table, "") or "").split(","):
+        lo, sep, hi = part.partition("-")
+        if sep:
+            try:
+                out.append((int(lo), int(hi)))
+            except ValueError:
+                continue
+    return out
+
+
+def _instance_keys(bucket: Any, prefix: str, start_after: str) -> List[str]:
+    """Keys under prefix after start_after. When a listing comes back at the
+    page cap it was cut short: warn and list on from the last key."""
+    keys: List[str] = []
+    for _ in range(LIST_ROUNDS):
+        got = bucket.list(prefix, start_after=start_after, max_keys=LIST_KEYS)
+        keys.extend(got)
+        if len(got) < LIST_CAP or not got:
+            return keys
+        _warn(f"listing {prefix} hit the page cap ({len(got)} keys); listing on after {got[-1]}")
+        start_after = got[-1]
+    _warn(f"listing {prefix} stopped after {LIST_ROUNDS} rounds")
+    return keys
+
+
 def _candidates(bucket: Any, store: Any, max_age_s: float, now: float) -> List[Tuple[str, str, str]]:
-    """Eligible (sort_key, kind, key), newest first, not yet restored."""
+    """Eligible (sort_key, kind, key), newest first across every instance,
+    not yet restored. Each instance prefix is listed from the cutoff day on."""
     cutoff = now - max_age_s
+    day0 = dt.datetime.fromtimestamp(cutoff, dt.timezone.utc)
+    prefixes = bucket.list_prefixes("captures/")
+    if len(prefixes) >= LIST_CAP:
+        _warn(f"instance listing hit the page cap ({len(prefixes)} prefixes); some may be missing")
     out = []
-    for key in bucket.list("captures/"):
-        m = KEY_RE.match(key)
-        if not m:
-            continue
-        try:
-            day = dt.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
-                              tzinfo=dt.timezone.utc)
-        except ValueError:
-            continue
-        if day.timestamp() + 86400 <= cutoff:
-            continue
-        if store.get_meta("restored:" + key) is not None:
-            continue
-        out.append((m.group(5) + key, m.group(4), key))
+    for prefix in prefixes:
+        # Keys are captures/<iid>/YYYY/MM/DD/<file>; this skips every older day.
+        for key in _instance_keys(bucket, prefix, f"{prefix}{day0:%Y/%m/%d}"):
+            m = KEY_RE.match(key)
+            if not m:
+                continue
+            try:
+                day = dt.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                                  tzinfo=dt.timezone.utc)
+            except ValueError:
+                continue
+            if day.timestamp() + 86400 <= cutoff:
+                continue
+            if store.get_meta("restored:" + key) is not None:
+                continue
+            out.append((m.group(5) + key, m.group(4), key))
     out.sort(reverse=True)
     return out
 
@@ -68,29 +126,42 @@ def _read(bucket: Any, key: str) -> List[Dict[str, Any]]:
     return rows
 
 
+def _usable(rec: Dict[str, Any], kind: str, cutoff: float) -> bool:
+    ts = rec.get("ts")
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or ts < cutoff:
+        return False
+    return all(rec.get(f) is not None for f in REQUIRED[kind])
+
+
 def restore_history(store: Any, bucket: Any, max_age_s: float, max_rows: int, now: float) -> int:
-    """Import recent exported rows; return how many. Safe to call again."""
-    if bucket is None:
+    """Import recent exported rows, newest first, at most max_rows per table;
+    return how many. Safe to call again: restored files are skipped, and a
+    file whose import fails is not marked, so it is tried again next time."""
+    if bucket is None or max_rows <= 0 or not hasattr(bucket, "list_prefixes"):
         return 0
     try:
         cands = _candidates(bucket, store, max_age_s, now)
-    except Exception:  # noqa: BLE001 - listing failure must not stop startup
+    except Exception as exc:  # noqa: BLE001 - a listing failure must not stop the honeypot
+        _warn(f"listing failed: {exc!r}")
         return 0
     cutoff = now - max_age_s
-    chosen: Dict[str, List[Dict[str, Any]]] = {"requests": [], "connections": []}
-    for _, kind, key in cands:
-        if len(chosen[kind]) < max_rows:
-            rows = [r for r in _read(bucket, key) if float(r.get("ts") or 0) >= cutoff]
-            chosen[kind].extend(rows)
-        store.set_meta("restored:" + key, "1")
+    left = {"requests": max_rows, "connections": max_rows}
     imported = 0
-    for kind, adder in (("requests", store.import_request), ("connections", store.import_connection)):
-        rows = sorted(chosen[kind], key=lambda r: float(r.get("ts") or 0))
-        rows = rows[-max_rows:] if max_rows > 0 else []
-        top = int(store.get_meta("exported_" + kind, "0") or 0)
-        for rec in rows:
-            top = max(top, int(adder(_row_from_export(rec))))
-            imported += 1
-        if rows:
-            store.set_meta("exported_" + kind, str(top))
+    for _, kind, key in cands:
+        if left["requests"] <= 0 and left["connections"] <= 0:
+            break
+        if left[kind] <= 0:
+            continue
+        try:
+            # Only this one file's rows are in memory at a time.
+            rows = [_row_from_export(r) for r in _read(bucket, key) if _usable(r, kind, cutoff)]
+            rows.sort(key=lambda r: float(r["ts"]))
+            rows = rows[-left[kind]:]  # the newest when the cap cuts a file
+            n = store.import_file(key, rows if kind == "requests" else [],
+                                  rows if kind == "connections" else [], reserve=max_rows)
+        except Exception as exc:  # noqa: BLE001 - leave the file unmarked; go on
+            _warn(f"{key}: {exc!r}")
+            continue
+        left[kind] -= n
+        imported += n
     return imported

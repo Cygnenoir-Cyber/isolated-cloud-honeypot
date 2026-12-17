@@ -23,7 +23,7 @@ class FakeBucket:
     def put(self, key, body, content_type="application/gzip"):
         self.objects[key] = (body, '"%d"' % (len(body) + len(self.objects)))
 
-    def get(self, key, etag=None):
+    def get(self, key, etag=None, *, missing_ok=False):
         if key not in self.objects:
             return None
         body, tag = self.objects[key]

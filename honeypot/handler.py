@@ -78,7 +78,7 @@ DST = {"/login": "auth", "/api/v1/auth/login": "auth", "/admin": "auth", "/logou
        "/api/v1/users": "identity", "/api/v1/users/{id}": "identity"}
 # Request bodies of these routes carry secrets (password, AbuseIPDB key) and
 # are never sampled into SQLite.
-NO_BODY_SAMPLE_ROUTES = frozenset({"/login", "/console/integrations"})
+NO_BODY_SAMPLE_ROUTES = frozenset({"/login", "/console/integrations", "/console/integrations/remove"})
 _REDACT_COOKIES_RE = re.compile(r"((?:^|;)\s*__Host-(?:sid|pre)=)[^;]*")
 
 

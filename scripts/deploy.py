@@ -205,11 +205,15 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
         lookups += ["GeoCityDbKey=", "GeoAsnDbKey="]
     else:
         say("== location databases (DB-IP Lite)")
-        city_key, asn_key = geo_fn(aws, bucket, os.path.join(BUILD_DIR, "geo"), now())
+        try:
+            city_key, asn_key = geo_fn(aws, bucket, os.path.join(BUILD_DIR, "geo"), now())
+        except Exception as exc:  # noqa: BLE001 - any download or validation failure
+            say(f"   location databases could not be downloaded: {exc}; keeping the current setting")
+            city_key = asn_key = None
         if city_key and asn_key:
             lookups += [f"GeoCityDbKey={city_key}", f"GeoAsnDbKey={asn_key}"]
             say(f"   {city_key}, {asn_key}")
-        else:
+        elif city_key is not None:
             say("   not available now; keeping the current setting")
 
     if args.no_abuseipdb:

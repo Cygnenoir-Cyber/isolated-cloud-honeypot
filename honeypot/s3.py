@@ -190,13 +190,18 @@ class S3Bucket:
         if status != 200:
             raise OSError(f"S3 PUT {status}: {detail[:300]!r}")
 
-    def get(self, key: str, etag: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
-        """(body, ETag), or None when the object is missing (404) or unchanged (304)."""
+    def get(self, key: str, etag: Optional[str] = None, *,
+            missing_ok: bool = False) -> Optional[Tuple[bytes, str]]:
+        """(body, ETag), or None when the object is missing (404) or unchanged (304).
+
+        missing_ok: also return None on 403. Without s3:ListBucket on the key,
+        S3 answers a GET for a missing object with 403 AccessDenied, so callers
+        reading a fixed key that may not exist yet pass True."""
         path = uri_encode_path(key)
         extra = {"if-none-match": etag} if etag else None
         headers = self.sign("GET", path, "", b"", extra)
         status, rh, data = self._call("GET", path, "", b"", headers)
-        if status in (304, 404):
+        if status in (304, 404) or (missing_ok and status == 403):
             return None
         if status != 200:
             raise OSError(f"S3 GET {status}: {data[:300]!r}")
@@ -227,6 +232,31 @@ class S3Bucket:
             if root.findtext(_S3_NS + "IsTruncated") != "true" or not token:
                 break
         return keys
+
+    def list_prefixes(self, prefix: str) -> List[str]:
+        """Common prefixes one level below prefix (ListObjectsV2 with
+        delimiter "/"), e.g. "captures/i-0abc/" for prefix "captures/",
+        following continuation tokens for at most LIST_MAX_PAGES pages."""
+        out: List[str] = []
+        token = ""
+        for _ in range(LIST_MAX_PAGES):
+            params = {"list-type": "2", "prefix": prefix, "delimiter": "/"}
+            if token:
+                params["continuation-token"] = token
+            query = canonical_query(params)
+            headers = self.sign("GET", "/", query, b"")
+            status, _, data = self._call("GET", "/", query, b"", headers)
+            if status != 200:
+                raise OSError(f"S3 LIST {status}: {data[:300]!r}")
+            root = ET.fromstring(data)
+            for item in root.findall(_S3_NS + "CommonPrefixes"):
+                p = item.findtext(_S3_NS + "Prefix")
+                if p:
+                    out.append(p)
+            token = root.findtext(_S3_NS + "NextContinuationToken") or ""
+            if root.findtext(_S3_NS + "IsTruncated") != "true" or not token:
+                break
+        return out
 
     def delete(self, key: str) -> None:
         path = uri_encode_path(key)

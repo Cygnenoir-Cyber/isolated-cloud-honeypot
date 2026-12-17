@@ -838,16 +838,19 @@ def canaries(ctx: PageCtx) -> bytes:
 
 
 def logins(ctx: PageCtx) -> bytes:
+    from .queries import _OPERATOR_IPS  # the operator's own sign-ins stay out
     s = _summary(ctx)
+    not_op = ("CASE WHEN src_ip LIKE '::ffff:%.%' THEN substr(src_ip, 8) ELSE src_ip END "
+              "NOT IN " + _OPERATOR_IPS)
     users = _q(ctx.store,
                "SELECT attempted_user AS u, COUNT(*) AS n, COUNT(DISTINCT src_ip) AS ips "
-               "FROM requests WHERE operator = 0 AND attempted_user IS NOT NULL "
+               "FROM requests WHERE operator = 0 AND " + not_op + " AND attempted_user IS NOT NULL "
                "AND attempted_user != '' AND auth != 'ok' AND ts >= ? "
                "GROUP BY attempted_user ORDER BY n DESC LIMIT 50", (ctx.since,))
     recent = _q(ctx.store,
                 f"SELECT r.ts, {SRC} AS src_ip, r.method, r.route, r.attempted_user, r.status, "
                 f"r.auth, r.ua_class FROM requests r WHERE r.operator = 0 AND {LOGIN_SQL} "
-                "AND r.ts >= ? ORDER BY r.id DESC LIMIT 100", (ctx.since,))
+                "AND " + not_op + " AND r.ts >= ? ORDER BY r.id DESC LIMIT 100", (ctx.since,))
     locks = _q(ctx.store, "SELECT scope, subject, until FROM lockouts WHERE until > ? "
                           "ORDER BY until DESC LIMIT 100", (ctx.now,))
     cards = (
@@ -896,12 +899,19 @@ def _status_rows(status: Dict[str, Any]) -> List[Tuple[str, str]]:
              "last_run": "Last run", "last_error": "Last error", "results": "Results stored",
              "updated": "Updated", "checked_at": "Checked at"}
     out = []
+    not_configured = str((status or {}).get("state") or "not_configured") == "not_configured"
     for k, v in (status or {}).items():
         if not isinstance(k, str) or k.lower() in ("key", "api_key", "apikey", "secret", "token"):
             continue
         if isinstance(v, (dict, list, tuple, bytes, bytearray)) or v is None or v == "":
             continue
-        out.append((names.get(k, k.replace("_", " ").capitalize()), str(v)[:200]))
+        if k in ("key_saved_at", "last_run", "set_on", "updated", "checked_at"):
+            text = "never" if not v else (fmt_time(v, date=True)[:-3] + " UTC" if fmt_time(v) else str(v)[:200])
+        elif k in ("budget", "checks_today", "used_today") and not v and not_configured:
+            continue
+        else:
+            text = str(v)[:200]
+        out.append((names.get(k, k.replace("_", " ").capitalize()), text))
     return out
 
 

@@ -247,9 +247,9 @@ def dispatch(handler: Any, route: str, method: str) -> Any:
     if not th:
         # Strangers get the same answer and headers as anywhere else on the
         # site, so nothing hints that a console exists.
-        if route in PAGES:
-            return Response(303, b"", TEXT, [("Location", "/login")])
-        return Response(404, b"Not found\n", TEXT)
+        # The same for every /console path, whatever the method, so no route
+        # name can be confirmed.
+        return Response(303, b"", TEXT, [("Location", "/login")])
     if route not in METHODS or method not in METHODS[route]:  # /console/{unmatched}
         return not_found
 

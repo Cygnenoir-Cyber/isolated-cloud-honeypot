@@ -217,9 +217,9 @@ def test_console_csp_only_on_console(app, operator_secret):  # noqa: F811
     r, _ = req(app, "GET", "/", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
     assert r.getheader("Content-Security-Policy") == DEFAULT_CSP
     r, _ = req(app, "GET", "/console/api/summary", tls=True)
-    assert r.status == 404 and r.getheader("Content-Security-Policy") == DEFAULT_CSP
+    assert r.status == 303 and r.getheader("Content-Security-Policy") == DEFAULT_CSP
     r, _ = req(app, "POST", "/console/api/summary", tls=True)
-    assert r.status == 404  # no 405: strangers learn nothing about console routes
+    assert r.status == 303  # no 405: strangers learn nothing about console routes
 
 
 def test_public_site_routes(app):  # noqa: F811

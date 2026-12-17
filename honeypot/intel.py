@@ -7,6 +7,7 @@ anywhere else.
 """
 
 import gzip
+import inspect
 import json
 import re
 from typing import Any, Dict, Optional
@@ -44,9 +45,25 @@ def write_pending(store, bucket, instance_id: str, now: float) -> Optional[str]:
     return key
 
 
+def _get_missing_ok(bucket, key: str, etag: Optional[str]):
+    """bucket.get that treats 403 as missing where the bucket supports it.
+
+    The instance role has s3:ListBucket only under captures/, so S3 answers a
+    GET for a missing intel/ object with 403. Buckets without the missing_ok
+    keyword (the local test bucket) already return None for missing keys."""
+    try:
+        params = inspect.signature(bucket.get).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "missing_ok" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD
+                                     for p in params.values()):
+        return bucket.get(key, etag, missing_ok=True)
+    return bucket.get(key, etag)
+
+
 def sync_results(store, bucket, state: Dict[str, str]) -> int:
     count = 0
-    got = bucket.get(STATUS_KEY, state.get("status"))
+    got = _get_missing_ok(bucket, STATUS_KEY, state.get("status"))
     if got is not None:
         body, etag = got
         try:
@@ -57,7 +74,7 @@ def sync_results(store, bucket, state: Dict[str, str]) -> int:
             doc.pop("key", None)
             store.set_meta(META_STATUS, json.dumps(doc))
             state["status"] = etag
-    got = bucket.get(RESULTS_KEY, state.get("results"))
+    got = _get_missing_ok(bucket, RESULTS_KEY, state.get("results"))
     if got is not None:
         body, etag = got
         try:

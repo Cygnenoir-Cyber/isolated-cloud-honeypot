@@ -162,6 +162,9 @@ class Store:
             cols = {r["name"] for r in self._db.execute("PRAGMA table_info(requests)")}
             if "operator" not in cols:  # databases from before 1.1
                 self._db.execute("ALTER TABLE requests ADD COLUMN operator INTEGER NOT NULL DEFAULT 0")
+            # Small: only the operator's own rows. Used to exclude their address.
+            self._db.execute("CREATE INDEX IF NOT EXISTS requests_operator_ip "
+                             "ON requests(src_ip) WHERE operator = 1")
         if path != ":memory:":
             try:
                 os.chmod(path, 0o600)
@@ -268,17 +271,33 @@ class Store:
         self._exec("INSERT OR REPLACE INTO ip_intel ({}) VALUES ({})".format(
             ",".join(cols), ",".join("?" * len(cols))), tuple(vals))
 
+    def operator_ips(self) -> set:
+        """Canonical addresses the operator has used: any request made with a
+        session (operator = 1) or a stored session. The sign-in itself is made
+        before the session exists, so its rows carry operator = 0; excluding
+        the whole address keeps them out too."""
+        rows = self._query("SELECT DISTINCT src_ip FROM requests WHERE operator = 1 "
+                           "UNION SELECT src_ip FROM sessions")
+        out = set()
+        for r in rows:
+            ip = public_ip(r["src_ip"])
+            out.add(ip if ip else str(r["src_ip"]))
+        return out
+
     def ips_for_intel(self, since: float, fresh_after: float) -> List[Tuple[str, int]]:
-        """[(ip, requests)] of public IPs seen since `since` (operator traffic
-        excluded) with no intel result checked after `fresh_after`, busiest first."""
+        """[(ip, requests)] of public IPs seen since `since` with no intel
+        result checked after `fresh_after`, busiest first. Operator traffic is
+        excluded, and so is every address the operator has used (operator_ips),
+        so the operator's own IP is never sent to AbuseIPDB."""
         rows = self._query("SELECT src_ip, COUNT(*) AS n FROM requests WHERE ts >= ? AND operator = 0 "
                            "GROUP BY src_ip", (since,))
         fresh = {r["ip"] for r in self._query("SELECT ip FROM ip_intel WHERE checked_at > ?",
                                               (fresh_after,))}
+        skip = fresh | self.operator_ips()
         counts: Dict[str, int] = {}
         for r in rows:
             ip = public_ip(r["src_ip"])
-            if ip and ip not in fresh:
+            if ip and ip not in skip:
                 counts[ip] = counts.get(ip, 0) + int(r["n"])
         return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
 
@@ -349,6 +368,74 @@ class Store:
     def delete_expired_sessions(self, idle_s: float, absolute_s: float, now: float) -> None:
         self._exec("DELETE FROM sessions WHERE last_seen < ? OR created < ?",
                    (now - idle_s, now - absolute_s))
+
+    # -- history restore --------------------------------------------------------
+    def import_file(self, key: str, requests_rows: List[Dict[str, Any]],
+                    connection_rows: List[Dict[str, Any]], reserve: int = 100000) -> int:
+        """Restore one capture file: insert its rows (store form, any order)
+        and set meta "restored:<key>" in ONE transaction, so a crash never
+        leaves a file marked as restored with its rows missing. Returns the
+        number of rows inserted.
+
+        Restored rows never take ids from the live sequence. Each table gets a
+        block of ids (lo, hi] reserved above every id in use (the AUTOINCREMENT
+        counter is moved to hi, so live rows always land above the block).
+        The block is filled from the top down and each file's rows go in ts
+        order; restore works newest file first, so id order stays time order
+        and the console lists restored history below live traffic. Blocks are
+        kept in meta "restored_ids:<table>" as "lo-hi,lo-hi"; export skips
+        those ids, so restored rows are never exported again, even when live
+        rows arrive while the restore runs."""
+        done = 0
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for table, cols, rows in (("requests", REQUEST_COLUMNS, requests_rows),
+                                          ("connections", CONNECTION_COLUMNS, connection_rows)):
+                    if not rows:
+                        continue
+                    rows = sorted(rows, key=lambda r: float(r.get("ts") or 0))
+                    mk = "restored_ids:" + table
+                    got = self._db.execute("SELECT v FROM meta WHERE k = ?", (mk,)).fetchone()
+                    blocks = [tuple(int(x) for x in part.split("-", 1))
+                              for part in (got["v"] if got else "").split(",") if part]
+                    top = None
+                    if blocks:
+                        lo, hi = blocks[-1]
+                        low = self._db.execute(f"SELECT MIN(id) AS m FROM {table} WHERE id > ? AND id <= ?",
+                                               (lo, hi)).fetchone()["m"]
+                        free_top = (int(low) if low is not None else hi + 1) - 1
+                        if free_top - len(rows) >= lo:
+                            top = free_top
+                    if top is None:  # reserve a new block above every id in use
+                        seq = self._db.execute("SELECT seq FROM sqlite_sequence WHERE name = ?",
+                                               (table,)).fetchone()
+                        mx = self._db.execute(f"SELECT MAX(id) AS m FROM {table}").fetchone()["m"]
+                        base = max(int(seq["seq"]) if seq else 0, int(mx or 0))
+                        top = base + max(int(reserve), len(rows))
+                        if seq:
+                            self._db.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (top, table))
+                        else:
+                            self._db.execute("INSERT INTO sqlite_sequence(name, seq) VALUES(?, ?)", (table, top))
+                        blocks.append((base, top))
+                        self._db.execute(
+                            "INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                            (mk, ",".join(f"{a}-{b}" for a, b in blocks)))
+                    sql = "INSERT INTO {} (id,{}) VALUES (?,{})".format(
+                        table, ",".join(cols), ",".join("?" * len(cols)))
+                    first = top - len(rows) + 1
+                    for i, row in enumerate(rows):
+                        if table == "requests":
+                            row = dict(row, operator=1 if row.get("operator") else 0)
+                        self._db.execute(sql, (first + i,) + tuple(row.get(c) for c in cols))
+                    done += len(rows)
+                self._db.execute("INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                                 ("restored:" + key, "1"))
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return done
 
 
 def _from_export(row: Dict[str, Any]) -> Dict[str, Any]:

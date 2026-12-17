@@ -1,9 +1,9 @@
 # Operator console
 
 The console lives at `/console` on the instance, over HTTPS only, and needs an
-operator session. Without a session every console URL behaves as it always did:
-a redirect to `/login`, and the internal API and assets answer 404 so they never
-confirm they exist. It is read-only except for the logout button and the
+operator session. Without a session every console URL, pages, API and assets
+alike, answers the same redirect to `/login`, so nothing confirms which console
+addresses exist. It is read-only except for the logout button and the
 AbuseIPDB key form.
 
 The layout is a left rail (logo, navigation, instance card), a top bar (page

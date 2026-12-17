@@ -38,6 +38,15 @@ _GEO = "LEFT JOIN ip_geo g ON g.ip = " + _IP
 _INTEL = "LEFT JOIN ip_intel i ON i.ip = " + _IP
 _LOGIN = ("((r.route IN ('/login', '/api/v1/auth/login', '/admin') AND r.method = 'POST')"
           " OR (r.attempted_user IS NOT NULL AND r.attempted_user != ''))")
+# Addresses the operator has used (requests made with a session, or a stored
+# session), keyed like _IP. The sign-in POST is made before the session exists,
+# so it carries operator = 0; login statistics leave these addresses out.
+_OPERATOR_IPS = (
+    "(SELECT CASE WHEN src_ip LIKE '::ffff:%.%' THEN substr(src_ip, 8) ELSE src_ip END "
+    "FROM requests WHERE operator = 1 "
+    "UNION SELECT CASE WHEN src_ip LIKE '::ffff:%.%' THEN substr(src_ip, 8) ELSE src_ip END "
+    "FROM sessions)")
+_LOGIN_STAT = "(" + _LOGIN + " AND " + _IP + " NOT IN " + _OPERATOR_IPS + ")"
 _CANARY = "(r.canary IS NOT NULL AND r.canary != '')"
 _BANDS_SQL = {
     "high": "i.score >= 75",
@@ -187,8 +196,8 @@ def summary(store: Any, since: float, until: float) -> Dict[str, Any]:
 
     base_sel = ("COUNT(*) AS requests, COUNT(DISTINCT " + _IP + ") AS unique_ips, "
                 "SUM(CASE WHEN " + _CANARY + " THEN 1 ELSE 0 END) AS canary_replays, "
-                "SUM(CASE WHEN " + _LOGIN + " THEN 1 ELSE 0 END) AS login_attempts, "
-                "SUM(CASE WHEN " + _LOGIN + " AND r.status = 429 THEN 1 ELSE 0 END) "
+                "SUM(CASE WHEN " + _LOGIN_STAT + " THEN 1 ELSE 0 END) AS login_attempts, "
+                "SUM(CASE WHEN " + _LOGIN_STAT + " AND r.status = 429 THEN 1 ELSE 0 END) "
                 "AS logins_locked")
     base_from = "FROM requests r " + where
     geo_sel = "COUNT(DISTINCT g.country_code) AS countries"

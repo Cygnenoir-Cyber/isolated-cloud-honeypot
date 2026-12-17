@@ -331,6 +331,23 @@ def test_geo_unavailable_keeps_current_setting():
     assert ov["IntelCodeKey"] == INTEL_KEY
 
 
+def test_geo_download_failure_keeps_current_setting(capsys):
+    cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
+    args = deploy_mod.parse_args(BASE)
+    aws = aws_mod.Aws(args.region, args.profile, runner=cli)
+
+    def geo_fn(aws_, bucket, cache_dir, now):
+        raise sys.modules["geo_db"].GeoDbError("download of x failed: HTTP 503")
+
+    deploy_mod.deploy(args, aws, bundle_fn=lambda w: (__file__, "ab" * 32),
+                      credential_fn=lambda p, f: open(p, "w").write("{}"), now=lambda: NOW,
+                      geo_fn=geo_fn, lambda_fn=lambda d: (__file__, "cd" * 32))
+    ov = overrides(cli.named("cloudformation", "deploy")[0])
+    assert "GeoCityDbKey" not in ov and "GeoAsnDbKey" not in ov
+    out = capsys.readouterr().out
+    assert "location databases could not be downloaded: download of x failed: HTTP 503; keeping the current setting" in out
+
+
 def test_no_geo_and_no_abuseipdb_clear_the_keys():
     cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
     seen = []

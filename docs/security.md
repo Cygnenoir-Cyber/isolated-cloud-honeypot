@@ -35,8 +35,9 @@ logs, exports or responses. The key is stored only in the bucket's
 
 ## What stays hidden
 
-Nothing reachable without an operator session reveals what this is: console
-assets, the logos, the script and the API answer 404 or redirect, and public
+Nothing reachable without an operator session reveals what this is: every
+console address, including assets, logos, script and API, answers the same
+redirect to the sign-in page, and public
 responses never contain the project name. The console uses a stricter,
 separate content security policy that allows only its own script.
 

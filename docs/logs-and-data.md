@@ -40,8 +40,11 @@ TLS version and user-agent class. Non-HTTP and failed TLS connections are in a
 second table.
 
 On a new instance with an empty database, the instance restores recent history
-from `captures/` and marks each file imported, so an update does not duplicate
-rows. Restored rows are never exported again.
+from `captures/` in the background once it is already answering requests: the
+last 7 days, newest first, up to 100,000 rows per table. Each file is imported
+and marked in one step, so an update never duplicates rows, and a restart picks
+up where it stopped. Restored rows are never exported again. Older history stays
+in the bucket.
 
 ## Canaries
 

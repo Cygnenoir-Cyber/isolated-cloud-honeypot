@@ -199,6 +199,7 @@ def assert_clean_html(body: bytes):
 # ---------------------------------------------------------------------------
 
 def test_pages_need_session(app):
+    from honeypot.handler import CONSOLE_CSP
     for path in PAGES:
         r, d = req(app, "GET", path)
         assert r.status == 303 and r.getheader("Location") == "/login", path
@@ -211,13 +212,16 @@ def test_pages_need_session(app):
     assert "intel/config/abuseipdb.json" not in app.fake_bucket.objects
     for path in APIS + list(ASSETS) + ["/console/assets/nothing.js", "/console/whatever"]:
         r, d = req(app, "GET", path)
-        assert r.status == 404, path
+        assert r.status == 303 and r.getheader("Location") == "/login", path
+        assert r.getheader("Content-Security-Policy") != CONSOLE_CSP, path
         blob = d + "".join(f"{k}:{v}" for k, v in r.getheaders()).encode()
         for word in (b"honeypot", b"Honeypot", b"cygne", b"Cygne", b"/console/assets/"):
             assert word not in blob, (path, word)
     # a forged session cookie changes nothing
     r, _ = req(app, "GET", "/console/api/summary", headers={"Cookie": "__Host-sid=" + "B" * 43})
-    assert r.status == 404
+    assert r.status == 303
+    r, _ = req(app, "PUT", "/console/whatever")
+    assert r.status == 303 and r.getheader("Location") == "/login"
 
 
 def test_pages_render_with_session(app, operator_secret):
@@ -392,6 +396,10 @@ def test_integrations_save_and_remove(app, operator_secret):
     assert r.status == 200 and KEY.encode() not in d and b"Key saved" in d
     r, d = get(app, cookie, "/console/api/intel/status")
     assert KEY.encode() not in d
+    # no digest or sample of the key body is stored
+    saved = app.store.query("SELECT body_sha256, body_sample FROM requests WHERE route = '/console/integrations' "
+                            "AND method = 'POST'")
+    assert saved and all(x["body_sha256"] is None and x["body_sample"] is None for x in saved)
     # remove
     r, _ = req(app, "POST", "/console/integrations/remove", urlencode({"csrf": "D" * 43}), form)
     assert r.status == 403 and "intel/config/abuseipdb.json" in app.fake_bucket.objects
