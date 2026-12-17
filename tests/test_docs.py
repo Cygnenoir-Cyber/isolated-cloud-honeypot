@@ -1,0 +1,40 @@
+"""The documentation site: nav, workflow pinning, required statements."""
+
+from __future__ import annotations
+
+import os
+import re
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def test_mkdocs_nav_files_exist():
+    nav = read("mkdocs.yml").split("\nnav:\n", 1)[1]
+    files = re.findall(r"^\s*-\s+[^:\n]+:\s*(\S+\.md)\s*$", nav, re.M)
+    assert len(files) >= 12
+    for name in files:
+        assert os.path.isfile(os.path.join(ROOT, "docs", name)), name
+
+
+def test_workflow_actions_pinned_by_sha():
+    uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)", read(".github/workflows/docs.yml"), re.M)
+    assert len(uses) >= 5
+    for ref in uses:
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), ref
+
+
+def test_docs_requirements_are_pinned():
+    for line in read("requirements-docs.txt").split():
+        assert re.fullmatch(r"[\w.-]+==\d+(\.\d+)+", line), line
+
+
+def test_docs_mention_costs_and_attribution():
+    costs = read("docs/costs.md").lower()
+    assert "always-free" in costs and "lambda" in costs
+    assert "IP geolocation by DB-IP" in read("docs/lookups.md")
+    assert "db-ip.com" in read("docs/lookups.md")

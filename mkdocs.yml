@@ -1,0 +1,45 @@
+site_name: Isolated Cloud Honeypot
+site_description: A small, isolated web honeypot for AWS with an operator console.
+site_url: https://cygnenoir-cyber.github.io/isolated-cloud-honeypot/
+repo_url: https://github.com/Cygnenoir-Cyber/isolated-cloud-honeypot
+docs_dir: docs
+exclude_docs: |
+  superpowers/
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - content.code.copy
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+nav:
+  - Home: index.md
+  - Quick start: quick-start.md
+  - Deploy: deploy.md
+  - Configuration: configuration.md
+  - Operator console: console.md
+  - Map and AbuseIPDB: lookups.md
+  - Logs and data: logs-and-data.md
+  - Security model: security.md
+  - Updating: updating.md
+  - Costs: costs.md
+  - Development: development.md
+  - Design decisions: design.md
