@@ -1,19 +1,13 @@
-"""Static pages, decoy documents and the operator console HTML.
+"""Decoy documents: fake config files, API description and crawler files.
 
 Nothing here ever includes a value taken from an anonymous request. The
-console renders captured (attacker controlled) data, always through
-html.escape, behind the operator session.
+public site pages live in site_pages; the operator console in console/.
 """
 
 from __future__ import annotations
 
-import datetime as dt
-import html
 import json
-from typing import Any, Dict, List, Sequence, Tuple
-
-# The public site moved to site_pages; re-exported for older callers.
-from .site_pages import CSS, _page, docs, landing, login, simple  # noqa: E402,F401
+from typing import Any, Dict
 
 
 # ---------------------------------------------------------------------------
@@ -114,50 +108,3 @@ def fake_users(canary_id: str) -> bytes:
 # ---------------------------------------------------------------------------
 # Operator console
 # ---------------------------------------------------------------------------
-
-def _fmt_ts(ts: float) -> str:
-    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
-
-
-def _table(rows: Sequence[Tuple[Any, Any]], heads: Tuple[str, str]) -> str:
-    body = "".join(f"<tr><td>{html.escape(str(k))}</td><td>{html.escape(str(n))}</td></tr>"
-                   for k, n in rows)
-    return (f"<table><tr><th>{html.escape(heads[0])}</th><th>{html.escape(heads[1])}</th></tr>"
-            f"{body}</table>")
-
-
-def console(site: str, csrf: str, stats: Dict[str, Any], recent: List[Dict[str, Any]],
-            info: Dict[str, str]) -> bytes:
-    cards = "".join(
-        f"<div class=\"card\"><div class=\"num\">{html.escape(str(stats[k]))}</div>"
-        f"<div class=\"hint\">{html.escape(label)}</div></div>"
-        for k, label in (("total", "requests, last 24 h"), ("distinct_ips", "distinct source IPs"),
-                         ("raw_connections", "non-HTTP or failed TLS connections")))
-    sections = "".join(
-        f"<div class=\"card\"><h2>{html.escape(title)}</h2>{_table(stats[key], (head, 'count'))}</div>"
-        for title, key, head in (
-            ("Top source IPs", "top_ips", "ip"), ("Top routes", "top_routes", "route"),
-            ("Top paths", "top_paths", "path"), ("Client classes", "ua_classes", "class"),
-            ("Client families", "ua_families", "family"), ("JA4", "ja4", "ja4"),
-            ("Status codes", "statuses", "status")))
-    rows = "".join(
-        "<tr>" + "".join(f"<td>{html.escape(str(v if v is not None else ''))}</td>" for v in (
-            _fmt_ts(r["ts"]), r["listener"], f"{r['src_ip']}:{r['src_port']}", r["method"],
-            (r["path"] or "") + (("?" + r["query"]) if r["query"] else ""), r["status"],
-            r["ua_class"], r["user_agent"], r["ja4"], r["auth"], r["attempted_user"],
-            r["canary"])) + "</tr>"
-        for r in recent)
-    meta = "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>"
-                   for k, v in info.items())
-    body = f"""
-<h1>Operator console</h1>
-<form method="post" action="/logout"><input type="hidden" name="csrf" value="{html.escape(csrf)}">
-<button type="submit">Sign out</button></form>
-<div class="grid">{cards}</div>
-<div class="grid">{sections}</div>
-<h2>Latest requests</h2>
-<table><tr><th>time</th><th>listener</th><th>source</th><th>method</th><th>path</th>
-<th>status</th><th>class</th><th>user agent</th><th>ja4</th><th>auth</th><th>user</th>
-<th>canary</th></tr>{rows}</table>
-<h2>Instance</h2><table>{meta}</table>"""
-    return _page(site, "Console", body)

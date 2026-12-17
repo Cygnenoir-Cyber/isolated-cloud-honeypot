@@ -74,8 +74,8 @@ def test_fake_secrets_are_obvious_canaries():
 
 
 def test_ui_text_has_no_dashes():
-    from honeypot import pages
-    blobs = [pages.landing("Acme"), pages.docs("Acme"), pages.login("Acme", "x" * 43, True, "n"),
-             pages.CSS, pages.llms_txt("Acme"), pages.ROBOTS]
+    from honeypot import pages, site_pages
+    blobs = [site_pages.landing("Acme"), site_pages.docs("Acme"),
+             site_pages.login("Acme", "x" * 43, True, "n"), site_pages.CSS, pages.llms_txt("Acme"), pages.ROBOTS]
     for b in blobs:
         assert DASHES.isdisjoint(b.decode("utf-8")), b[:40]

@@ -445,18 +445,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             hmac.new(key, b"console:" + th.encode("ascii"), hashlib.sha256).digest()
         ).rstrip(b"=").decode("ascii")
 
-    def _console(self) -> Response:
-        if not self.is_tls:
-            return _fixed(404, "Not found")
-        th = self._session()
-        if not th:
-            return Response(303, b"", TEXT, [("Location", "/login")])
-        app = self.server.app
-        stats = app.store.stats(time.time() - 86400)
-        recent = app.store.recent(100)
-        return Response(200, pages.console(app.cfg.site_name, self._console_csrf(th),
-                                           stats, recent, app.info()), HTML, csp=CONSOLE_CSP)
-
     def _logout(self) -> Response:
         if not self.is_tls:
             return _fixed(404, "Not found")
