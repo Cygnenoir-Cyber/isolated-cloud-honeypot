@@ -121,7 +121,7 @@ def simple(site: str, title: str, text: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 def canary_value(canary_id: str, label: str) -> str:
-    return f"HONEYPOT-CANARY-{canary_id}-{label}-NOT-A-SECRET"
+    return f"CANARY-{canary_id}-{label.upper()}-NOT-A-SECRET"
 
 
 def dotenv(canary_id: str) -> bytes:

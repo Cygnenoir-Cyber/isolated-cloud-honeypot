@@ -26,7 +26,7 @@ is no SSH, no Session Manager and no dependency on any other platform.
 | Piece | What it does |
 |---|---|
 | Public UI | Landing page and API docs of a fictional product (`SiteName`), plus `/login`. |
-| Decoy API | `/api/v1/*`, `/graphql`, `/openapi.json`, `/llms.txt`, `/robots.txt`, `/.env`, `/.git/config`, `/config.json`, `/admin` (Basic auth). Fake secrets are canary strings `HONEYPOT-CANARY-<id>-...-NOT-A-SECRET`; a later request that carries one is tagged `canary=replayed`. |
+| Decoy API | `/api/v1/*`, `/graphql`, `/openapi.json`, `/llms.txt`, `/robots.txt`, `/.env`, `/.git/config`, `/config.json`, `/admin` (Basic auth). Fake secrets are canary strings `CANARY-<id>-...-NOT-A-SECRET`; a later request that carries one is tagged `canary=replayed`. |
 | Operator login | `/login` over HTTPS. A random username and a 120 character password, argon2id (64 MiB, t=3), CSRF, per-IP and per-account lockout, one hash check at a time, IP-bound sessions. The page claims "8 to 16 characters" as bait. |
 | Operator console | `/console` (HTTPS, signed in): request counts, top IPs, routes, paths, client classes, JA4 fingerprints, the latest 100 requests. Read-only, everything HTML-escaped, no JavaScript. |
 | SQLite capture | Every request: source IP and port, method, path, query, all headers in order, body size, SHA-256 and the first 2 KiB of the body (never for `/login`), status, latency, JA3, JA4, SNI, ALPN, TLS version, user-agent class. Non-HTTP and failed TLS connections in a second table. |
