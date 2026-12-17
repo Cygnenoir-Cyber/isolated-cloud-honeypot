@@ -41,7 +41,7 @@ PREFIXES: List[Tuple[str, str, Tuple[str, ...]]] = [
     ("/console/ip/", "/console/ip/{ip}", GET),
     ("/console/assets/", "/console/assets/{file}", GET),
 ]
-UNMATCHED = ("/console/{unmatched}", GET_POST)
+UNMATCHED = ("/console/{unmatched}", ("GET",))
 METHODS: Dict[str, Tuple[str, ...]] = dict(
     [(t, m) for t, m in EXACT.values()] + [(t, m) for _, t, m in PREFIXES])
 
@@ -242,10 +242,14 @@ def dispatch(handler: Any, route: str, method: str) -> Any:
 
     not_found = plain(404, "Not found")
     if not handler.is_tls:
-        return not_found
+        return Response(404, b"Not found\n", TEXT)
     th = handler._session()
     if not th:
-        return redirect("/login") if route in PAGES else not_found
+        # Strangers get the same answer and headers as anywhere else on the
+        # site, so nothing hints that a console exists.
+        if route in PAGES:
+            return Response(303, b"", TEXT, [("Location", "/login")])
+        return Response(404, b"Not found\n", TEXT)
     if route not in METHODS or method not in METHODS[route]:  # /console/{unmatched}
         return not_found
 

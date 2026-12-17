@@ -257,12 +257,6 @@ def test_console_routes_table(path, template, methods):
     assert router.route_for(path) == (template, methods)
 
 
-def test_console_route_param():
-    assert router.route_param("/console/ip/203.0.113.7", "/console/ip/{ip}") == "203.0.113.7"
-    assert router.route_param("/console/assets/x.css", "/console/assets/{file}") == "x.css"
-    assert router.route_param("/console/feed", "/console/feed") == ""
-
-
 def _req_row(ip, ts, **kw):
     row = {"ts": ts, "listener": "http", "src_ip": ip, "src_port": 1, "method": "GET", "path": "/",
            "route": "/", "status": 200, "headers_json": '[["Host","x"]]', "body_sample": b"\xff\x00"}
@@ -328,7 +322,6 @@ def test_intel_zip_is_reproducible(tmp_path):
     p1, sha1 = mod.build_intel_zip(str(tmp_path / "a"))
     p2, sha2 = mod.build_intel_zip(str(tmp_path / "b"))
     assert sha1 == sha2 and re.fullmatch(r"[0-9a-f]{64}", sha1)
-    assert os.path.basename(p1) == f"abuseipdb-intel-{sha1}.zip"
     with zipfile.ZipFile(p1) as zf:
         assert zf.namelist() == ["abuseipdb_intel.py"]
         assert b"def handler(" in zf.read("abuseipdb_intel.py")

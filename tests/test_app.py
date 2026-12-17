@@ -270,7 +270,10 @@ def test_console_escapes_captured_data(app, operator_secret):
     r, _ = login_session(app, operator_secret["password"])
     sid = re.search(r"__Host-sid=([^;]+)", " ".join(v for k, v in r.getheaders() if k == "Set-Cookie")).group(1)
     r, d = req(app, "GET", "/console", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
-    assert b"<script>" not in d and b"<img" not in d
+    assert r.status == 200 and b"<script>alert" not in d and b"<img src=x" not in d
+    assert b"&lt;img%20src=x%20onerror=alert(1)&gt;" in d
+    r, d = req(app, "GET", "/console/ip/127.0.0.1", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
+    assert r.status == 200 and b"<script>alert" not in d
     assert b"&lt;script&gt;alert(1)&lt;/script&gt;" in d
 
 
