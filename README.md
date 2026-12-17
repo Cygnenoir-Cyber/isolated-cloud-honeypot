@@ -34,6 +34,7 @@ is no SSH, no Session Manager and no dependency on any other platform.
 | Capture export | Every 5 minutes, new SQLite rows as gzip JSON Lines under `captures/<instance-id>/`, so nothing is lost when the instance is replaced. |
 | Flow logs | All traffic, plain text, 600 s aggregation, no Hive or per-hour partitions, 24 fields (see the template). |
 
+Documentation site: <https://cygnenoir-cyber.github.io/isolated-cloud-honeypot/>.
 Design and reasoning: [docs/design.md](docs/design.md).
 
 ## Repository layout
@@ -177,7 +178,7 @@ There is no shell access by design. Every change replaces the instance:
 
 | Task | Command |
 |---|---|
-| Ship new app code | `python scripts/deploy.py --stack honeypot --region eu-north-1` |
+| Ship new app code | `python scripts/update.py --stack honeypot --region eu-north-1` (keeps captured history) |
 | Rotate the operator password | `python scripts/deploy.py --stack honeypot --region eu-north-1 --rotate-password` |
 | Fresh instance, nothing changed | `python scripts/deploy.py --stack honeypot --region eu-north-1 --replace` |
 | Change any setting | `python scripts/deploy.py ... --<flag> <value>` |
