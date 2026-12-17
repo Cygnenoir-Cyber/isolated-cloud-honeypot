@@ -1,0 +1,79 @@
+"""Configuration, read from one JSON file written at boot (no secrets in it)."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, Optional
+
+from .cygne_access import ACCOUNT_RE, REGION_RE, TARGET_RE
+
+_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+_CANARY_RE = re.compile(r"^[A-Za-z0-9]{8,32}$")
+DESTINATIONS = ("regional", "central", "both", "none")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+class Config:
+    def __init__(self, data: Dict[str, Any]) -> None:
+        g = data.get
+        self.site_name: str = str(g("site_name", "Acme Data Exchange"))[:64]
+        self.server_header: str = re.sub(r"[^\x20-\x7e]", "", str(g("server_header", "nginx")))[:64]
+        self.target: str = g("target", "honeypot")
+        self.env: str = str(g("env", "prod"))[:64]
+        self.account_id: str = str(g("account_id", ""))
+        self.region: str = str(g("region", ""))
+        self.instance_id: str = str(g("instance_id", "local"))[:64]
+        self.bind: str = g("bind", "0.0.0.0")
+        self.http_port: int = int(g("http_port", 80))
+        self.https_port: int = int(g("https_port", 443))
+        self.tls_cert: Optional[str] = g("tls_cert")
+        self.tls_key: Optional[str] = g("tls_key")
+        self.db_path: str = g("db_path", "/var/lib/honeypot/captures.db")
+        self.credential_path: str = g("credential_path", "/var/lib/honeypot/credential.json")
+        self.canary_id: str = g("canary_id", "")
+        self.log_destination: str = g("log_destination", "regional")
+        self.regional_bucket: str = g("regional_bucket", "")
+        self.central_account_id: str = str(g("central_account_id", ""))
+        self.central_region: str = str(g("central_region", ""))
+        self.sink: str = g("sink", "s3")  # s3, or local for development
+        self.local_dir: str = g("local_dir", "local-run/out")
+        self.batch_interval: float = float(g("batch_interval", 60))
+        self.export_interval: float = float(g("export_interval", 300))
+        self.max_db_age_days: float = float(g("max_db_age_days", 30))
+        self.max_db_rows: int = int(g("max_db_rows", 500000))
+        self.max_connections: int = int(g("max_connections", 128))
+        self.validate()
+
+    def validate(self) -> None:
+        if not TARGET_RE.match(self.target or ""):
+            raise ConfigError("target must match " + TARGET_RE.pattern)
+        if not ACCOUNT_RE.match(self.account_id):
+            raise ConfigError("account_id must be 12 digits")
+        if not REGION_RE.match(self.region):
+            raise ConfigError("region is required")
+        if self.log_destination not in DESTINATIONS:
+            raise ConfigError("log_destination must be one of " + ", ".join(DESTINATIONS))
+        if self.sink not in ("s3", "local"):
+            raise ConfigError("sink must be s3 or local")
+        if self.sink == "s3" and not _BUCKET_RE.match(self.regional_bucket):
+            raise ConfigError("regional_bucket is required")
+        if self.log_destination in ("central", "both"):
+            if not ACCOUNT_RE.match(self.central_account_id):
+                raise ConfigError("central_account_id must be 12 digits")
+            if not REGION_RE.match(self.central_region):
+                raise ConfigError("central_region is required")
+        if not _CANARY_RE.match(self.canary_id):
+            raise ConfigError("canary_id must be 8 to 32 letters and digits")
+        if not 60 <= self.batch_interval <= 300:
+            raise ConfigError("batch_interval must be 60 to 300")
+        if not 1 <= self.max_connections <= 1024:
+            raise ConfigError("max_connections out of range")
+
+    @classmethod
+    def load(cls, path: str) -> "Config":
+        with open(path, "r", encoding="utf-8") as fh:
+            return cls(json.load(fh))

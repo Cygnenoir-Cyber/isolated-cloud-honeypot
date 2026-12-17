@@ -1,0 +1,154 @@
+"""Minimal S3 PutObject over HTTPS with AWS Signature Version 4.
+
+Standard library only. Credentials come from the instance role through
+IMDSv2. The instance reaches S3 through a gateway endpoint, so the regional
+virtual-hosted endpoint is used.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hashlib
+import hmac
+import http.client
+import json
+import ssl
+import threading
+import time
+import urllib.parse
+from typing import Dict, Mapping, Optional, Tuple
+
+EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+
+
+def _sign(key: bytes, msg: str) -> bytes:
+    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def signing_key(secret: str, date: str, region: str, service: str) -> bytes:
+    k = _sign(("AWS4" + secret).encode("utf-8"), date)
+    k = _sign(k, region)
+    k = _sign(k, service)
+    return _sign(k, "aws4_request")
+
+
+def uri_encode_path(key: str) -> str:
+    """S3 canonical URI: each segment percent-encoded, '/' kept."""
+    return "/" + "/".join(urllib.parse.quote(seg, safe="-_.~") for seg in key.split("/"))
+
+
+def sign_request(method: str, host: str, path: str, query: str, headers: Mapping[str, str],
+                 payload_hash: str, access_key: str, secret_key: str, region: str,
+                 amz_date: str, service: str = "s3") -> str:
+    """Return the Authorization header value. headers must include host and
+    x-amz-date (and x-amz-content-sha256 for S3)."""
+    canon = {k.lower().strip(): " ".join(str(v).strip().split()) for k, v in headers.items()}
+    signed = ";".join(sorted(canon))
+    canonical_headers = "".join(f"{k}:{canon[k]}\n" for k in sorted(canon))
+    canonical_request = "\n".join([method, path, query, canonical_headers, signed, payload_hash])
+    date = amz_date[:8]
+    scope = f"{date}/{region}/{service}/aws4_request"
+    string_to_sign = "\n".join([
+        "AWS4-HMAC-SHA256", amz_date, scope,
+        hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+    ])
+    sig = hmac.new(signing_key(secret_key, date, region, service),
+                   string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={sig}"
+
+
+class Credentials:
+    def __init__(self, access_key: str, secret_key: str, token: Optional[str] = None,
+                 expires: float = float("inf")) -> None:
+        self.access_key = access_key
+        self.secret_key = secret_key
+        self.token = token
+        self.expires = expires
+
+
+class ImdsCredentials:
+    """Instance role credentials from IMDSv2, refreshed 5 minutes early."""
+
+    HOST = "169.254.169.254"
+
+    def __init__(self, timeout: float = 2.0) -> None:
+        self.timeout = timeout
+        self._creds: Optional[Credentials] = None
+        self._lock = threading.Lock()
+
+    def _call(self, method: str, path: str, headers: Dict[str, str]) -> str:
+        conn = http.client.HTTPConnection(self.HOST, 80, timeout=self.timeout)
+        try:
+            conn.request(method, path, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read(65536).decode("utf-8")
+            if resp.status != 200:
+                raise OSError(f"IMDS {path} returned {resp.status}")
+            return body
+        finally:
+            conn.close()
+
+    def get(self) -> Credentials:
+        with self._lock:
+            if self._creds and self._creds.expires - time.time() > 300:
+                return self._creds
+            token = self._call("PUT", "/latest/api/token",
+                               {"X-aws-ec2-metadata-token-ttl-seconds": "300"})
+            h = {"X-aws-ec2-metadata-token": token}
+            role = self._call("GET", "/latest/meta-data/iam/security-credentials/", h)
+            role = role.strip().splitlines()[0]
+            data = json.loads(self._call(
+                "GET", "/latest/meta-data/iam/security-credentials/" + urllib.parse.quote(role), h))
+            exp = dt.datetime.strptime(data["Expiration"], "%Y-%m-%dT%H:%M:%SZ")
+            self._creds = Credentials(data["AccessKeyId"], data["SecretAccessKey"], data["Token"],
+                                      exp.replace(tzinfo=dt.timezone.utc).timestamp())
+            return self._creds
+
+
+class S3Writer:
+    """put(key, body) to one bucket. Sends bucket-owner-full-control and
+    Content-MD5 (buckets with Object Lock require a checksum)."""
+
+    def __init__(self, bucket: str, region: str, credentials, timeout: float = 20.0) -> None:
+        self.bucket = bucket
+        self.region = region
+        self.credentials = credentials
+        self.timeout = timeout
+        self.host = f"{bucket}.s3.{region}.amazonaws.com"
+
+    def build(self, key: str, body: bytes, content_type: str,
+              now: Optional[float] = None) -> Tuple[str, Dict[str, str]]:
+        creds = self.credentials.get()
+        t = dt.datetime.fromtimestamp(time.time() if now is None else now, dt.timezone.utc)
+        amz_date = t.strftime("%Y%m%dT%H%M%SZ")
+        payload_hash = hashlib.sha256(body).hexdigest()
+        headers = {
+            "host": self.host,
+            "x-amz-date": amz_date,
+            "x-amz-content-sha256": payload_hash,
+            "x-amz-acl": "bucket-owner-full-control",
+            "content-md5": base64.b64encode(hashlib.md5(body).digest()).decode("ascii"),
+            "content-type": content_type,
+            "content-length": str(len(body)),
+        }
+        if creds.token:
+            headers["x-amz-security-token"] = creds.token
+        path = uri_encode_path(key)
+        headers["authorization"] = sign_request(
+            "PUT", self.host, path, "", headers, payload_hash,
+            creds.access_key, creds.secret_key, self.region, amz_date)
+        return path, headers
+
+    def put(self, key: str, body: bytes, content_type: str = "application/gzip") -> None:
+        path, headers = self.build(key, body, content_type)
+        ctx = ssl.create_default_context()
+        conn = http.client.HTTPSConnection(self.host, 443, timeout=self.timeout, context=ctx)
+        try:
+            conn.request("PUT", path, body=body, headers=headers)
+            resp = conn.getresponse()
+            detail = resp.read(2048)
+            if resp.status != 200:
+                raise OSError(f"S3 PUT {resp.status}: {detail[:300]!r}")
+        finally:
+            conn.close()
