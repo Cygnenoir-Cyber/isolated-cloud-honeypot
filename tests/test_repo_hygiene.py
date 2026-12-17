@@ -68,7 +68,7 @@ def test_fake_secrets_are_obvious_canaries():
     from honeypot import pages
     for doc in (pages.dotenv("abcd1234"), pages.git_config("abcd1234"), pages.config_json("abcd1234")):
         text = doc.decode()
-        for value in re.findall(r"HONEYPOT-CANARY-[^\s\"@]+", text):
+        for value in re.findall(r"CANARY-[^\s\"@]+", text):
             assert value.endswith("NOT-A-SECRET")
         assert not re.search(r"\b(AKIA|sk-|ghp_|xox[bp]-|AIza)", text)
 

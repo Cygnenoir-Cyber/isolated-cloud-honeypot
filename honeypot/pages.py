@@ -21,7 +21,7 @@ from .site_pages import CSS, _page, docs, landing, login, simple  # noqa: E402,F
 # ---------------------------------------------------------------------------
 
 def canary_value(canary_id: str, label: str) -> str:
-    return f"HONEYPOT-CANARY-{canary_id}-{label}-NOT-A-SECRET"
+    return f"CANARY-{canary_id}-{label.upper()}-NOT-A-SECRET"
 
 
 def dotenv(canary_id: str) -> bytes:
