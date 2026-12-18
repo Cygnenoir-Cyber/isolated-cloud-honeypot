@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in the honeypot, the console or the deploy scripts does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. **Do not paste secrets or private data:** no AWS keys, account IDs,
+        operator passwords, AbuseIPDB keys, console URLs or your own IP address. Replace them with
+        placeholders such as `<account-id>`. Security vulnerabilities go to a private advisory, not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `python scripts/deploy.py --stack honeypot --region <region>`
+        2. Open the console
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Deploy, update or destroy scripts
+        - CloudFormation template
+        - Decoy site
+        - Operator console
+        - Location lookups (DB-IP)
+        - AbuseIPDB lookups
+        - Captured data, export or restore
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The version from CHANGELOG.md, or the commit you deployed.
+      placeholder: 1.1.0
+  - type: input
+    id: region
+    attributes:
+      label: AWS region
+      placeholder: ap-south-1
+  - type: textarea
+    id: environment
+    attributes:
+      label: Your machine
+      description: Operating system, Python version and AWS CLI version used to run the scripts.
+      placeholder: Windows 11, Python 3.12, AWS CLI 2.x
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or logs
+      description: Script output or error messages, with any secrets, IDs and addresses removed.
+      render: text

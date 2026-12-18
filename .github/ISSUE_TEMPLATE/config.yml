@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Cygnenoir-Cyber/isolated-cloud-honeypot/security/advisories/new
+    about: Report vulnerabilities in the honeypot privately. Please do not open a public issue.
+  - name: Documentation
+    url: https://github.com/Cygnenoir-Cyber/isolated-cloud-honeypot/tree/main/docs
+    about: Setup, deployment, console and update guides.

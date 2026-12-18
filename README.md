@@ -264,6 +264,12 @@ keys in the repository.
 * The template leaves the VPC's default security group as AWS creates it
   (unused; CloudFormation cannot edit it without a custom resource).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+Report security problems privately, as described in CONTRIBUTING.md. The
+accessibility statement is in [ACCESSIBILITY.md](ACCESSIBILITY.md).
+
 ## License
 
-No license file yet: the owners will choose one before publishing.
+[MIT](LICENSE), copyright Cygne Noir Cyber.

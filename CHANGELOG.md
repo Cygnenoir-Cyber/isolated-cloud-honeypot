@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- MIT license, code of conduct, contributing guide, accessibility statement, issue and pull request templates.
+- Codacy security scan workflow that uploads results to GitHub code scanning.
+
 ## 1.1.0
 
 - New operator console: dashboard, live feed, map, IPs, canaries, logins, integrations and settings, with a light palette and a content security policy that allows only its own scripts and styles.
