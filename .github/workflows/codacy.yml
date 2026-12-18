@@ -39,18 +39,19 @@ jobs:
           # Report every issue to code scanning instead of failing the build.
           max-allowed-issues: 2147483647
 
-      # Codacy writes one SARIF run per analyser into a single file. Code
-      # scanning rejects several runs with the same category, so give each
-      # analyser its own file and category (codacy/<analyser>) and upload the
-      # folder.
+      # Codacy writes one SARIF run per analyser (about 28) into a single file.
+      # Code scanning rejects several runs with the same category, and more
+      # than 20 runs in one upload. So each analyser gets its own file and
+      # category (codacy/<analyser>), and the files are uploaded in batches of
+      # at most 20. Empty runs are kept: they close alerts that were fixed.
       - name: Split the results into one SARIF file per analyser
         shell: python
         run: |
-          import json, os, re
+          import json, os, re, sys
+          BATCH, BATCHES = 20, 3
           with open("results.sarif", encoding="utf-8") as fh:
               sarif = json.load(fh)
-          os.makedirs("codacy-sarif", exist_ok=True)
-          seen = {}
+          files, seen = [], {}
           for run in sarif.get("runs", []):
               name = run.get("tool", {}).get("driver", {}).get("name") or "tool"
               slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "tool"
@@ -58,12 +59,30 @@ jobs:
               if seen[slug] > 1:
                   slug = f"{slug}-{seen[slug]}"
               run["automationDetails"] = {"id": f"codacy/{slug}/"}
-              with open(os.path.join("codacy-sarif", slug + ".sarif"), "w", encoding="utf-8") as fh:
-                  json.dump(dict(sarif, runs=[run]), fh)
+              files.append((slug, dict(sarif, runs=[run])))
               print(f"codacy/{slug}: {len(run.get('results') or [])} results")
+          if len(files) > BATCH * BATCHES:
+              sys.exit(f"{len(files)} analysers; add another upload step to this workflow")
+          for i, (slug, doc) in enumerate(sorted(files, key=lambda f: f[0])):
+              folder = os.path.join("codacy-sarif", f"batch-{i // BATCH + 1}")
+              os.makedirs(folder, exist_ok=True)
+              with open(os.path.join(folder, slug + ".sarif"), "w", encoding="utf-8") as fh:
+                  json.dump(doc, fh)
 
-      - name: Upload results to GitHub code scanning
-        if: hashFiles('codacy-sarif/*.sarif') != ''
+      - name: Upload results to GitHub code scanning (batch 1)
+        if: hashFiles('codacy-sarif/batch-1/*.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          sarif_file: codacy-sarif
+          sarif_file: codacy-sarif/batch-1
+
+      - name: Upload results to GitHub code scanning (batch 2)
+        if: hashFiles('codacy-sarif/batch-2/*.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: codacy-sarif/batch-2
+
+      - name: Upload results to GitHub code scanning (batch 3)
+        if: hashFiles('codacy-sarif/batch-3/*.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: codacy-sarif/batch-3
