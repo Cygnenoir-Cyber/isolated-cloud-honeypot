@@ -29,7 +29,8 @@ python scripts/deploy.py --stack honeypot --region eu-north-1 --profile my-profi
 The script prints the account it is about to use, creates the stack, and
 prints a generated operator username and password **once**. Put them in a
 password manager, or pass `--password-file PATH` to write them to a file only
-you can read.
+you can read. The password is printed only in an interactive terminal; if the
+output is redirected or logged, the script stops and asks for `--password-file`.
 
 After 3 to 5 minutes, open the `OperatorConsoleUrl` stack output
 (`https://<public ip>/login`), accept the self-signed certificate and sign in.

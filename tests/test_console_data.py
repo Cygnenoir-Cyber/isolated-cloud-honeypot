@@ -399,3 +399,11 @@ def test_api_shapes(store):
     assert status == 200 and body["range"] == "24h" and len(body["points"]) == 3
     assert body["honeypot"] == {"region": "ap-south-1", "lat": 19.08, "lon": 72.88}
     assert body["location_unknown"] == 1
+
+
+def test_worldmap_clean_strips_characters_invalid_in_xml():
+    from honeypot.console import worldmap
+    bad = "".join(chr(c) for c in list(range(0, 9)) + [0x0B, 0x0C] + list(range(0x0E, 0x20)) + [0x7F, 0xFFFE, 0xFFFF])
+    assert worldmap._clean(bad) == "?" * len(bad)
+    keep = "Tab\there\nline\r S\u00e3o Paulo \u6771\u4eac ~ A-z"
+    assert worldmap._clean(keep) == keep

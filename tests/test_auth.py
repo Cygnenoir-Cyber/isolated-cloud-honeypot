@@ -51,7 +51,8 @@ def test_generated_hash_is_strong(operator_secret):
     auth.check_hash_strength(h)
 
 
-def test_make_credential_writes_no_password(tmp_path, capsys):
+def test_make_credential_writes_no_password(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(make_credential, "_is_terminal", lambda stream: True)
     out = tmp_path / "cred.json"
     make_credential.main(["--out", str(out), "--username", "op-test"])
     data = json.loads(out.read_text())
@@ -244,3 +245,19 @@ def test_sessions_are_ip_bound_and_expire(op):
         op.session_valid(tok, "198.51.100.7")
     assert op.session_valid(tok, "198.51.100.7") is None
     assert op.session_valid("not-a-token", "198.51.100.7") is None
+
+
+def test_password_is_not_printed_when_stderr_is_not_a_terminal(tmp_path, capsys):
+    out = tmp_path / "credential.json"
+    with pytest.raises(SystemExit):
+        make_credential.main(["--out", str(out)])
+    assert "--password-file" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_password_file_works_without_a_terminal(tmp_path, capsys):
+    out, pw = tmp_path / "credential.json", tmp_path / "pw.txt"
+    assert make_credential.main(["--out", str(out), "--password-file", str(pw)]) == 0
+    password = pw.read_text(encoding="utf-8").split("password: ")[1].strip()
+    assert len(password) == make_credential.PASSWORD_LENGTH
+    assert password not in capsys.readouterr().err

@@ -2,9 +2,10 @@
 """Generate the operator credential on YOUR machine.
 
 Writes {"username": ..., "hash": "$argon2id$..."} to --out (mode 0600) and
-shows the 120 character password once: on stderr, or in --password-file
-(created 0600, refused if it exists). The password is never written anywhere
-else. Needs argon2-cffi: pip install argon2-cffi
+shows the 120 character password once: on the terminal, or in --password-file
+(created 0600, refused if it exists). It is printed only when stderr is an
+interactive terminal, so it never lands in a redirected log or CI output. The
+password is never written anywhere else. Needs argon2-cffi: pip install argon2-cffi
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import string
 import sys
@@ -47,6 +49,13 @@ def _write_private(path: str, data: str) -> None:
         fh.write(data)
 
 
+def _is_terminal(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, help="credential JSON to create (must not exist)")
@@ -55,9 +64,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     username = args.username or generate_username()
-    import re
     if not re.match(r"^[a-z0-9][a-z0-9_.-]{2,31}$", username):
         ap.error("username must match ^[a-z0-9][a-z0-9_.-]{2,31}$")
+    if not args.password_file and not _is_terminal(sys.stderr):
+        ap.error("stderr is not an interactive terminal, so the password will not be printed "
+                 "(it could end up in a log); pass --password-file PATH instead")
     password = generate_password()
     encoded = hash_password(password)
     _write_private(args.out, json.dumps({"username": username, "hash": encoded}) + "\n")

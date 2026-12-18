@@ -100,7 +100,8 @@ What happens:
    `honeypot-logs-<account>-<region>`, instance role.
 2. A credential is generated on your machine. The username and password are
    printed **once**; put them in a password manager. Use
-   `--password-file PATH` to write them to a 0600 file instead. Only the
+   `--password-file PATH` to write them to a 0600 file instead (required
+   when the output is not an interactive terminal). Only the
    username and the argon2id hash are uploaded, to
    `operator/credential-<time>-<random>.json`, which nobody but the instance
    role may read.

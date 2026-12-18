@@ -104,7 +104,9 @@ COLOURS: Dict[str, str] = {
 LAND_COLOUR = "#d6dce6"
 HONEYPOT_COLOUR = "#4f46e5"
 
-_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f￾￿]")
+# C0 controls except tab, newline and carriage return; DEL; and the two
+# Unicode noncharacters U+FFFE and U+FFFF. None of them is valid in XML.
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
 
 
 def _clean(value: Any, limit: int = 160) -> str:

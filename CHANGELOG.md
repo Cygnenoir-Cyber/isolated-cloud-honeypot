@@ -4,6 +4,7 @@
 
 - MIT license, code of conduct, contributing guide, accessibility statement, issue and pull request templates.
 - Codacy security scan workflow that uploads results to GitHub code scanning.
+- The generated operator password is printed only to an interactive terminal; redirected output needs --password-file.
 
 ## 1.1.0
 
