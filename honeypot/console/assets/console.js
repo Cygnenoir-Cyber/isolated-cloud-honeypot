@@ -11,7 +11,7 @@
   var POLL_MS = 5000;
   var SUMMARY_MS = 60000;
   var CLASS_LABELS = {
-    scanner: "Scanner", script: "Script", ai_crawler: "AI crawler", ai_agent: "AI agent",
+    scanner: "Scanner", script: "Script", automation: "Browser automation", ai_crawler: "AI crawler", ai_agent: "AI agent",
     crawler: "Crawler", browser: "Browser", unknown: "Unknown", none: "No user agent"
   };
   var METHOD_CLASS = { GET: "m-get", HEAD: "m-get", POST: "m-post", PUT: "m-post", PATCH: "m-post", DELETE: "m-del" };

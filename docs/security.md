@@ -24,21 +24,25 @@ role that needs them. The lookup function's role is limited to its own prefixes.
 
 A random username and a 120 character password, argon2id (64 MiB, t=3), CSRF,
 per-IP and per-account lockout, one hash check at a time, IP-bound sessions.
-The page claims 8 to 16 characters as bait. The password and hash are never in
+The page claims a short maximum length as bait. The password and hash are never in
 the repository or in instance user data.
 
 ## Secrets
 
 The AbuseIPDB key, operator password and session tokens are never in SQLite,
-logs, exports or responses. The key is stored only in the bucket's
+logs, exports or responses. Captured passwords and tokens are masked before they
+are written (see [Logs and data](logs-and-data.md)). The AbuseIPDB key is stored only in the bucket's
 `intel/config/` object and is never shown again after entry.
 
 ## What stays hidden
 
 Nothing reachable without an operator session reveals what this is: every
-console address, including assets, logos, script and API, answers the same
-redirect to the sign-in page, and public
-responses never contain the project name. The console uses a stricter,
+console address, including assets, logos, script and API, answers like a page
+that does not exist, and public responses never contain the project name.
+Installs share no page and no long string that a scanner could search for:
+names, texts, markup, styles, header order, error pages, certificate name and
+planted secrets are generated on each one. The behaviour of the server itself
+(TLS settings, one response per connection) is the same everywhere. The console uses a stricter,
 separate content security policy that allows only its own script.
 
 ## Reporting a vulnerability

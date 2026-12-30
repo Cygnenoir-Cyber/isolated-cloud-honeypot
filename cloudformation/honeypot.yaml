@@ -19,6 +19,8 @@ Metadata:
         Parameters: [LogDestination, CentralBucketName, CentralBucketRegion, CentralAccountId, CentralKmsKeyArn, LogReaderPrincipalArns]
       - Label: {default: Requester lookups (set by scripts/deploy.py)}
         Parameters: [GeoCityDbKey, GeoAsnDbKey, IntelCodeKey, AbuseIpdbDailyBudget]
+      - Label: {default: Self-test and reporting (set by scripts/deploy.py)}
+        Parameters: [SelfTestCodeKey, SensorId, Reporting, ReportCodeKey]
 
 Parameters:
   ReleaseKey:
@@ -47,13 +49,13 @@ Parameters:
     Description: Managed prefix list id of com.amazonaws.<region>.s3 (deploy.py looks it up).
   InstanceType:
     Type: String
-    Default: t3.micro
+    Default: t4g.micro
     AllowedValues: [t2.micro, t3.micro, t3.small, t4g.micro, t4g.small]
-    Description: Free-tier eligible types. t4g needs the arm64 ImageId.
+    Description: t4g.micro is the cheapest that fits. t4g needs the arm64 ImageId, the others x86_64.
   ImageId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
-    Description: Amazon Linux 2023 AMI (the arm64 path for t4g types).
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+    Description: Amazon Linux 2023 AMI (the x86_64 path for t2 and t3 types).
   AzIndex:
     Type: Number
     Default: 0
@@ -70,9 +72,9 @@ Parameters:
     AllowedPattern: '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/(1[6-9]|2[0-8])$'
   SiteName:
     Type: String
-    Default: Acme Data Exchange
-    AllowedPattern: '^[A-Za-z0-9 ._-]{1,48}$'
-    Description: Name of the fictional product the public UI shows.
+    Default: ''
+    AllowedPattern: '^[A-Za-z0-9 ._-]{0,48}$'
+    Description: Name of the fictional product the public UI shows. Empty = made up on the instance.
   AppTarget:
     Type: String
     Default: honeypot
@@ -144,6 +146,26 @@ Parameters:
     MinValue: 1
     MaxValue: 1000
     Description: AbuseIPDB checks per UTC day (the free plan allows 1000).
+  SelfTestCodeKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9/_.-]{1,200}$'
+    Description: Key of the self-test function zip in the regional bucket. Empty = no function.
+  SensorId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(cn-[a-z0-9]{8}-s[0-9]{2})?$'
+    Description: Random id of this sensor. Stands in for its address and names in reports.
+  Reporting:
+    Type: String
+    Default: 'off'
+    AllowedValues: ['off', 'dry-run']
+    Description: off creates nothing. dry-run writes report previews to reports/preview/ in the regional bucket.
+  ReportCodeKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9/_.-]{1,200}$'
+    Description: Key of the reporting function zip in the regional bucket.
 
 Conditions:
   HasInstance: !And
@@ -158,6 +180,13 @@ Conditions:
     - !Not [!Equals [!Ref CentralKmsKeyArn, '']]
   HasReaders: !Not [!Equals [!Join ['', !Ref LogReaderPrincipalArns], '']]
   HasIntel: !Not [!Equals [!Ref IntelCodeKey, '']]
+  HasSelfTest: !And
+    - !Condition HasInstance
+    - !Not [!Equals [!Ref SelfTestCodeKey, '']]
+  HasReporting: !And
+    - !Condition HasInstance
+    - !Not [!Equals [!Ref Reporting, 'off']]
+    - !Not [!Equals [!Ref ReportCodeKey, '']]
   HasNotifications: !Or
     - !Condition WantsCentral
     - !Condition HasIntel
@@ -294,6 +323,9 @@ Resources:
           - {Id: captures, Status: Enabled, Prefix: captures/, ExpirationInDays: !Ref LogRetentionDays}
           - {Id: outbox, Status: Enabled, Prefix: outbox/, ExpirationInDays: 7}
           - {Id: intel-pending, Status: Enabled, Prefix: intel/pending/, ExpirationInDays: 7}
+          - {Id: status, Status: Enabled, Prefix: status/, ExpirationInDays: 7}
+          - {Id: selftest, Status: Enabled, Prefix: selftest/, ExpirationInDays: 7}
+          - {Id: report-previews, Status: Enabled, Prefix: reports/preview/, ExpirationInDays: !Ref LogRetentionDays}
           - {Id: multipart, Status: Enabled, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
       NotificationConfiguration: !If
         - HasNotifications
@@ -448,6 +480,7 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/cygne-app-logs/AWSLogs/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/captures/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/outbox/central/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/status/*'
                 Condition:
                   StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
               - Sid: WriteIntelKeyAndPending
@@ -472,6 +505,7 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/results/*'
                   - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/intel/status.json'
                   - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/geo/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/selftest/control.json'
                   - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/captures/*'
                 Condition:
                   StringEquals: {aws:SourceVpce: !Ref S3Endpoint}
@@ -546,6 +580,7 @@ Resources:
               export SITE_NAME='${SiteName}' APP_TARGET='${AppTarget}' APP_ENV='${AppEnv}'
               export LOG_DESTINATION='${LogDestination}' CENTRAL_ACCOUNT_ID='${CentralAccountId}' CENTRAL_REGION='${CentralBucketRegion}'
               export GEO_CITY_KEY='${GeoCityDbKey}' GEO_ASN_KEY='${GeoAsnDbKey}' INTEL_ENABLED='${IntelEnabled}'
+              export SENSOR_ID='${SensorId}'
               work=$(mktemp -d)
               aws s3api get-object --region "$REGION" --bucket "$BUCKET" --key "$RELEASE_KEY" "$work/release.tar.gz" >/dev/null
               echo "$RELEASE_SHA256  $work/release.tar.gz" | sha256sum -c -
@@ -826,6 +861,218 @@ Resources:
       Principal: s3.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+
+  # ---------------------------------------------------------------- self-test
+  # Outside any VPC, so its requests arrive from the internet like any other.
+  SelfTestLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: HasSelfTest
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 14
+
+  SelfTestRole:
+    Type: AWS::IAM::Role
+    Condition: HasSelfTest
+    Properties:
+      Description: Hourly self-test of the honeypot from outside its network.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: selftest
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt SelfTestLogGroup.Arn
+              - Sid: ReadCapturesAndLogs
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/captures/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/cygne-app-logs/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/AWSLogs/${AWS::AccountId}/vpcflowlogs/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/status/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/selftest/*'
+              - Sid: ListCapturesAndLogs
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - captures/*
+                      - cygne-app-logs/*
+                      - AWSLogs/*
+              - Sid: WriteOwnState
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/selftest/*'
+
+  SelfTestFunction:
+    Type: AWS::Lambda::Function
+    Condition: HasSelfTest
+    Properties:
+      Description: Hourly self-test of the honeypot from outside its network.
+      Runtime: python3.12
+      Handler: selftest.handler
+      Role: !GetAtt SelfTestRole.Arn
+      Timeout: 180
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref SelfTestLogGroup}
+      Environment:
+        Variables:
+          BUCKET: !Sub '${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+          ACCOUNT_ID: !Ref AWS::AccountId
+          REGION: !Ref AWS::Region
+          INSTANCE_ID: !Ref Instance
+          RELEASE_SHA256: !Ref ReleaseSha256
+          TARGET: !GetAtt Instance.PublicIp
+      Code:
+        S3Bucket: !Sub '${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+        S3Key: !Ref SelfTestCodeKey
+
+  SelfTestNoRetry:  # a retry would send markers that are already used up
+    Type: AWS::Lambda::EventInvokeConfig
+    Condition: HasSelfTest
+    Properties:
+      FunctionName: !Ref SelfTestFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+
+  SelfTestSchedule:
+    Type: AWS::Events::Rule
+    Condition: HasSelfTest
+    Properties:
+      Description: Runs the honeypot self-test every hour.
+      ScheduleExpression: rate(1 hour)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SelfTestFunction.Arn
+          Id: selftest
+
+  SelfTestSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasSelfTest
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt SelfTestFunction.Arn
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt SelfTestSchedule.Arn
+
+  # ---------------------------------------------------------------- reporting
+  # Exists only with Reporting=dry-run. It has no platform address and no key.
+  ReportLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: HasReporting
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 14
+
+  ReportRole:
+    Type: AWS::IAM::Role
+    Condition: HasReporting
+    Properties:
+      Description: Previews shared-intelligence reports in the own bucket. Sends nothing.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: report
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ReportLogGroup.Arn
+              - Sid: ReadCaptures
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/captures/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/status/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/reports/state.json'
+              - Sid: ListCaptures
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - captures/*
+              - Sid: WritePreview
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}/reports/*'
+
+  ReportFunction:
+    Type: AWS::Lambda::Function
+    Condition: HasReporting
+    Properties:
+      Description: Previews shared-intelligence reports in the own bucket. Sends nothing.
+      Runtime: python3.12
+      Handler: report.handler
+      Role: !GetAtt ReportRole.Arn
+      Timeout: 120
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref ReportLogGroup}
+      Environment:
+        Variables:
+          BUCKET: !Sub '${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+          ACCOUNT_ID: !Ref AWS::AccountId
+          REGION: !Ref AWS::Region
+          INSTANCE_ID: !Ref Instance
+          RELEASE_SHA256: !Ref ReleaseSha256
+          SENSOR_ID: !Ref SensorId
+          PUBLIC_IP: !GetAtt Instance.PublicIp
+          PRIVATE_IP: !GetAtt Instance.PrivateIp
+          VPC_ID: !Ref Vpc
+          SUBNET_ID: !Ref PublicSubnet
+          SECURITY_GROUP_ID: !GetAtt HoneypotSecurityGroup.GroupId
+          STACK_NAME: !Ref AWS::StackName
+      Code:
+        S3Bucket: !Sub '${BucketNamePrefix}-${AWS::AccountId}-${AWS::Region}'
+        S3Key: !Ref ReportCodeKey
+
+  ReportSchedule:
+    Type: AWS::Events::Rule
+    Condition: HasReporting
+    Properties:
+      Description: Builds report previews every 5 minutes.
+      ScheduleExpression: rate(5 minutes)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt ReportFunction.Arn
+          Id: report
+
+  ReportSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasReporting
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt ReportFunction.Arn
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ReportSchedule.Arn
 
 Outputs:
   BucketName:

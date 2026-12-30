@@ -1,234 +1,261 @@
-"""Public decoy site ("Modern SaaS"): landing, pricing, docs, status and login.
+"""Public decoy site: landing, pricing, docs, status and login.
 
 Everything here is served without an operator session, so it never contains
 the project's real name, and never echoes a value taken from a request. No
-scripts and no inline style attributes: one stylesheet at /static/app.css.
+scripts and no inline style attributes: one stylesheet at the persona's own
+path. Names, sentences, class names, colours, spacing and order all come
+from the persona. Literal runs between two generated words are kept short:
+tests/test_persona.py compares pairs of installs for shared strings.
 """
 
 from __future__ import annotations
 
 import html
-from typing import List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
-CSS = b"""
-:root { --fg: #0f172a; --muted: #64748b; --bg: #ffffff; --soft: #f6f7fb;
-  --line: #e6e8ef; --accent: #4f46e5; --accent2: #7c3aed; --ok: #059669; }
-* { box-sizing: border-box; }
-body { margin: 0; font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  color: var(--fg); background: var(--bg); }
-a { color: var(--accent); text-decoration: none; }
-.wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
-.nav { border-bottom: 1px solid var(--line); background: #fff; }
-.nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
-.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--fg); }
-.logo i { width: 22px; height: 22px; border-radius: 6px; display: inline-block;
-  background: linear-gradient(135deg, var(--accent), var(--accent2)); }
-.links { display: flex; gap: 22px; flex: 1; }
-.links a { color: var(--muted); font-weight: 500; }
-.links a:hover { color: var(--fg); }
-.actions { display: flex; gap: 10px; align-items: center; }
-.btn { display: inline-block; padding: 8px 16px; border-radius: 8px; font-weight: 600;
-  border: 1px solid var(--line); color: var(--fg); background: #fff; font: inherit;
-  font-weight: 600; cursor: pointer; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.big { padding: 12px 22px; font-size: 16px; }
-.hero { background: linear-gradient(180deg, #eef0ff 0%, #ffffff 100%); padding: 64px 0 48px; }
-.hero .wrap { display: grid; grid-template-columns: 1.1fr 1fr; gap: 40px; align-items: center; }
-.badge { display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 13px;
-  font-weight: 600; color: var(--accent); background: #e0e7ff; margin-bottom: 16px; }
-h1 { font-size: 44px; line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
-h1 span { background: linear-gradient(90deg, var(--accent), var(--accent2));
-  -webkit-background-clip: text; background-clip: text; color: transparent; }
-h2 { font-size: 28px; margin: 0 0 12px; letter-spacing: -0.01em; }
-h3 { font-size: 17px; margin: 0 0 6px; }
-.lead { color: var(--muted); font-size: 18px; max-width: 520px; }
-.row { display: flex; gap: 12px; margin: 24px 0 10px; flex-wrap: wrap; }
-.small { color: var(--muted); font-size: 13px; }
-.code { background: #0f172a; border-radius: 12px; padding: 14px 18px; color: #e2e8f0; }
-.code .dots { display: flex; gap: 6px; margin-bottom: 10px; }
-.code .dots i { width: 10px; height: 10px; border-radius: 50%; background: #334155; }
-pre, code { font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
-pre { margin: 0; overflow-x: auto; }
-.code .c { color: #94a3b8; }
-.code .k { color: #a5b4fc; }
-.code .s { color: #6ee7b7; }
-.code .n { color: #fcd34d; }
-.logos { padding: 28px 0; border-bottom: 1px solid var(--line); }
-.logos .wrap { display: flex; align-items: center; gap: 32px; flex-wrap: wrap; color: var(--muted); }
-.logos b { color: #94a3b8; font-size: 17px; }
-.section { padding: 56px 0; }
-.soft { background: var(--soft); }
-.grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
-.card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
-.card p { color: var(--muted); margin: 0; }
-.tier .price { font-size: 34px; font-weight: 700; margin: 6px 0 10px; }
-.tier ul { list-style: none; padding: 0; margin: 12px 0 20px; color: var(--muted); }
-.tier li { padding: 3px 0; }
-.tier.pop { border-color: var(--accent); }
-.status-banner { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0;
-  border-radius: 12px; padding: 18px 22px; font-weight: 600; margin-bottom: 20px; }
-.comp { display: flex; justify-content: space-between; padding: 14px 0;
-  border-bottom: 1px solid var(--line); }
-.comp .up { color: var(--ok); font-weight: 600; }
-.page { padding: 48px 0; }
-.page h1 { font-size: 34px; }
-.page pre { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 16px; }
-form.login { max-width: 380px; }
-label { display: block; font-weight: 600; margin-top: 14px; }
-.hint { color: var(--muted); font-size: 13px; font-weight: 400; }
-input[type=text], input[type=password] { width: 100%; padding: 10px 12px; margin-top: 4px;
-  border: 1px solid var(--line); border-radius: 8px; font: inherit; color: var(--fg);
-  background: #fff; }
-form.login button { margin-top: 18px; width: 100%; }
-.error { color: #dc2626; margin-top: 12px; }
-footer { border-top: 1px solid var(--line); padding: 32px 0; color: var(--muted); font-size: 14px; }
-footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
-footer a { color: var(--muted); margin-right: 18px; }
-@media (max-width: 760px) { .hero .wrap { grid-template-columns: 1fr; } h1 { font-size: 34px; }
-  .links { display: none; } }
-"""
+from .persona import Persona
+
+e = html.escape
 
 
-def _page(site: str, title: str, body: str, wide: bool = False) -> bytes:
-    s = html.escape(site)
-    t = html.escape(title)
-    return (
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-        f"<title>{t} | {s}</title><link rel=\"stylesheet\" href=\"/static/app.css\">"
-        "</head><body>"
-        "<header class=\"nav\"><div class=\"wrap\">"
-        f"<a class=\"logo\" href=\"/\"><i></i>{s}</a>"
-        "<nav class=\"links\"><a href=\"/\">Product</a><a href=\"/pricing\">Pricing</a>"
-        "<a href=\"/docs\">Docs</a><a href=\"/status\">Status</a></nav>"
-        "<div class=\"actions\"><a href=\"/login\">Sign in</a>"
-        "<a class=\"btn primary\" href=\"/login\">Get an API key</a></div>"
-        "</div></header>"
-        f"{body}"
-        "<footer><div class=\"wrap\">"
-        f"<div>&copy; 2026 {s}, Inc.</div>"
-        "<div><a href=\"/\">About</a><a href=\"/\">Careers</a><a href=\"/\">Security</a>"
-        "<a href=\"/\">Privacy</a><a href=\"/\">Terms</a></div>"
-        "</div></footer></body></html>"
-    ).encode("utf-8")
+# ---------------------------------------------------------------------------
+# Stylesheet
+# ---------------------------------------------------------------------------
+
+def css(p: Persona) -> bytes:
+    r = p.r("css")
+    hue = r.randint(0, 359)
+    hue2 = (hue + r.choice((25, 40, 150, 180, 210))) % 360
+    accent = f"hsl({hue} {r.randint(45, 85)}% {r.randint(32, 48)}%)"
+    second = f"hsl({hue2} {r.randint(40, 80)}% {r.randint(35, 50)}%)"
+    ink, mute = f"hsl({hue} {r.randint(8, 30)}% {r.randint(8, 18)}%)", f"hsl({hue} {r.randint(5, 18)}% {r.randint(38, 48)}%)"
+    line, soft = f"hsl({hue} {r.randint(10, 30)}% {r.randint(86, 92)}%)", f"hsl({hue} {r.randint(20, 45)}% {r.randint(95, 98)}%)"
+    radius = r.choice((0, 2, 3, 4, 6, 8, 10, 14))
+    pad = r.randint(14, 30)
+    font = r.choice(("system-ui, sans-serif", "Georgia, serif", "Verdana, sans-serif", "\"Segoe UI\", Arial, sans-serif",
+                     "Inter, Arial, sans-serif", "\"Helvetica Neue\", Arial, sans-serif", "Tahoma, Geneva, sans-serif",
+                     "\"Trebuchet MS\", sans-serif", "Cambria, Georgia, serif"))
+    mono = r.choice(("monospace", "Consolas, monospace", "Menlo, monospace", "\"Courier New\", monospace"))
+
+    def px(lo: int, hi: int) -> str:
+        return f"{r.randint(lo, hi)}px"
+
+    c = {k: "." + p.cls(k) for k in ("wrap", "nav", "logo", "links", "btn", "main", "hero", "lead", "grid", "card", "code",
+                                     "small", "row", "err", "form", "tier", "ok", "foot", "band")}
+    rules: List[Tuple[str, Dict[str, str]]] = [
+        ("body", {"margin": "0", "font-family": font, "font-size": px(14, 18), "line-height": f"1.{r.randint(4, 75)}",
+                  "color": ink, "background": r.choice(("#fff", "#fefefe", soft))}),
+        ("a", {"color": accent, "text-decoration": r.choice(("none", "underline"))}),
+        (c["wrap"], {"max-width": px(880, 1240), "margin": "0 auto", "padding": f"0 {pad}px"}),
+        (c["nav"], {"border-bottom": f"{r.randint(1, 3)}px solid {line}", "padding": f"{px(10, 24)} 0"}),
+        (c["nav"] + " " + c["wrap"], {"display": "flex", "gap": px(16, 34), "align-items": r.choice(("center", "baseline"))}),
+        (c["logo"], {"font-weight": r.choice(("600", "700", "800")), "font-size": px(17, 24), "color": ink}),
+        (c["links"], {"flex": "1", "display": "flex", "gap": px(12, 28)}),
+        (c["btn"], {"display": "inline-block", "padding": f"{px(7, 13)} {px(14, 26)}", "border-radius": f"{radius}px",
+                    "background": accent, "color": "#fff", "border": "0", "font-size": "1em"}),
+        (c["hero"], {"padding": f"{px(40, 90)} 0", "background": r.choice((soft, f"linear-gradient({r.randint(90, 200)}deg, {soft}, #fff)"))}),
+        ("h1", {"font-size": px(30, 52), "line-height": f"1.{r.randint(5, 30)}", "margin": f"0 0 {px(10, 22)}"}),
+        ("h2", {"font-size": px(21, 32), "color": r.choice((ink, second))}),
+        ("h3", {"font-size": px(16, 20), "margin": f"0 0 {px(4, 10)}"}),
+        (c["lead"], {"color": mute, "font-size": px(17, 21), "max-width": px(460, 680)}),
+        (c["main"], {"padding": f"{px(32, 70)} 0"}),
+        (c["grid"], {"display": "grid", "gap": px(14, 30),
+                     "grid-template-columns": f"repeat(auto-fit, minmax({px(210, 290)}, 1fr))"}),
+        (c["card"], {"border": f"1px solid {line}", "border-radius": f"{radius}px", "padding": px(16, 30)}),
+        (c["tier"], {"font-size": px(26, 38), "font-weight": "700", "color": second}),
+        (c["code"], {"background": ink, "color": soft, "padding": px(12, 24), "border-radius": f"{radius}px",
+                     "overflow-x": "auto", "font-family": mono, "font-size": px(12, 14)}),
+        (c["small"], {"color": mute, "font-size": px(12, 14)}),
+        (c["row"], {"display": "flex", "justify-content": "space-between", "padding": f"{px(8, 16)} 0",
+                    "border-bottom": f"1px solid {line}"}),
+        (c["ok"], {"color": f"hsl({r.randint(120, 165)} 60% 30%)", "font-weight": "600"}),
+        (c["band"], {"border-top": f"1px solid {line}", "color": mute, "padding": f"{px(16, 34)} 0"}),
+        (c["err"], {"color": f"hsl({r.randint(345, 365) % 360} 70% 42%)"}),
+        (c["form"] + " input", {"display": "block", "width": "100%", "box-sizing": "border-box", "padding": px(8, 14),
+                                "margin": f"{px(4, 8)} 0 {px(12, 20)}", "border": f"1px solid {line}",
+                                "border-radius": f"{radius}px", "font-size": "1em"}),
+        (c["form"], {"max-width": px(300, 440)}),
+        (c["foot"], {"border-top": f"1px solid {line}", "color": mute, "padding": f"{px(20, 44)} 0", "font-size": px(12, 15)}),
+    ]
+    style = r.randint(0, 2)
+    out = []
+    for sel, decl in p.shuffle("cssorder", rules):
+        items = p.shuffle("d" + sel, decl.items())
+        if style == 0:
+            out.append(sel + "{" + ";".join(f"{k}:{v}" for k, v in items) + "}")
+        elif style == 1:
+            out.append(sel + " {\n" + "".join(f"  {k}: {v};\n" for k, v in items) + "}\n")
+        else:
+            out.append(sel + " { " + " ".join(f"{k}: {v};" for k, v in items) + " }\n")
+    return "".join(out).encode("ascii")
 
 
-def landing(site: str) -> bytes:
-    return _page(site, "Market and logistics data", """
-<section class="hero"><div class="wrap">
-<div>
-<div class="badge">New: streaming webhooks for shipment events</div>
-<h1>Market and logistics data, <span>one clean API.</span></h1>
-<p class="lead">Prices, shipments and supplier records from 40 sources, normalised and
-delivered in under 200 ms. Built for teams that would rather ship features than parsers.</p>
-<div class="row"><a class="btn primary big" href="/login">Start free</a>
-<a class="btn big" href="/docs">Read the docs</a></div>
-<div class="small">Free for 10,000 calls a month. No card needed.</div>
-</div>
-<div class="code"><div class="dots"><i></i><i></i><i></i></div><pre><span class="c">$</span> curl https://api.example.com/v1/prices \\
-    -H "Authorization: Bearer YOUR_API_KEY" \\
-    -d symbol=COPPER
+# ---------------------------------------------------------------------------
+# Building blocks
+# ---------------------------------------------------------------------------
 
-<span class="c">{</span>
-  <span class="k">"symbol"</span>: <span class="s">"COPPER"</span>,
-  <span class="k">"price"</span>: <span class="n">9412.50</span>,
-  <span class="k">"currency"</span>: <span class="s">"USD"</span>,
-  <span class="k">"as_of"</span>: <span class="s">"2026-12-17T11:42:07Z"</span>
-<span class="c">}</span></pre></div>
-</div></section>
-<section class="logos"><div class="wrap"><span>Trusted by data teams at</span>
-<b>Halvard</b><b>Kestrel Freight</b><b>Orbis Labs</b><b>Northline</b><b>Meridian Ag</b>
-</div></section>
-<section class="section"><div class="wrap grid3">
-<div class="card"><h3>One schema</h3><p>Every source mapped to the same fields, with provenance on each record.</p></div>
-<div class="card"><h3>Fast by default</h3><p>Edge caches in 12 regions and a p95 under 200 ms.</p></div>
-<div class="card"><h3>Audit ready</h3><p>SOC 2 Type II, SSO, scoped keys and a full access log.</p></div>
-</div></section>""")
+# Block elements that mean the same to a browser; each install picks per role.
+_BLOCKS = ("div", "section", "article", "main", "aside")
 
 
-_TIERS: List[Tuple[str, str, str, Tuple[str, ...], bool]] = [
-    ("Free", "$0", "For trying things out", ("10,000 calls a month", "3 data sources",
-                                              "Community support"), False),
-    ("Team", "$149", "per month, for production use", ("2 million calls a month",
-                                                       "All 40 sources", "Streaming webhooks",
-                                                       "Email support"), True),
-    ("Enterprise", "Custom", "for regulated and large teams", ("Unlimited calls", "SSO and SCIM",
-                                                               "Private regions", "99.99% SLA"),
-     False),
-]
+def _tag(p: Persona, name: str, role: str, inner: str, attrs: Sequence[Tuple[str, str]] = ()) -> str:
+    if name in ("div", "section"):
+        name = p.pick("tag:" + role, _BLOCKS)
+    items = p.shuffle("at:" + role, [("class", p.cls(role))] + list(attrs)
+                      + ([("id", p.word("id:" + role))] if name != "a" and role in ("nav", "foot", "hero") else []))
+    return f"<{name}" + "".join(f" {k}=\"{e(v)}\"" for k, v in items) + f">{inner}</{name}>"
 
 
-def pricing(site: str) -> bytes:
+def _btn(p: Persona, href: str, label: str) -> str:
+    return _tag(p, "a", "btn", e(label), [("href", href)])
+
+
+def _cta(p: Persona, key: str) -> str:
+    return p.say("cta" + key, "{Start|Begin|Try it|Sign up|Get started|Open an account|Create an account|Join}{| now| free| today}")
+
+
+def _page(p: Persona, key: str, title: str, body: str) -> bytes:
+    s = e(p.site)
+    meta = p.shuffle("meta", [
+        p.pick("m1", ["<meta charset=\"utf-8\">", "<meta charset=\"UTF-8\">", "<meta charset=utf-8>"]),
+        "<meta name=\"viewport\" content=\"" + p.pick("m2", ["width=device-width, initial-scale=1", "width=device-width",
+                                                         "width=device-width,initial-scale=1"]) + "\">",
+        f"<link rel=\"stylesheet\" href=\"{e(p.css_path)}\">",
+        "<title>" + p.pick("tt", ["{t} | {s}", "{t} - {s}", "{s}: {t}", "{s} | {t}", "{t} · {s}"]).replace(
+            "{t}", e(title)).replace("{s}", s) + "</title>",
+        p.pick("gen", ["", "", f"<meta name=\"theme-color\" content=\"#{p.r('tc').getrandbits(24):06x}\">",
+                       f"<meta name=\"author\" content=\"{s}\">"]),
+    ])
+    nav = p.shuffle("nav", [
+        ("/pricing", p.say("n1", "{Pricing|Plans|Prices|Cost}")), ("/docs", p.say("n2", "{Docs|Developers|API|Reference|Guides}")),
+        ("/status", p.say("n3", "{Status|Uptime|Health|Service status}")), ("/", p.say("n4", "{Product|Overview|Home|Platform}"))])
+    links = "".join(f"<a href=\"{u}\">{e(t)}</a>" for u, t in nav[:p.r("navn").randint(3, 4)])
+    head = _tag(p, p.pick("navtag", ["header", "div", "nav"]), "nav", _tag(p, "div", "wrap", (
+        _tag(p, "a", "logo", s, [("href", "/")]) + _tag(p, p.pick("lt", ["span", "div", "nav"]), "links", links)
+        + _btn(p, "/login", p.say("n5", "{Sign in|Log in|Login|Account|Customers|Enter|Members}")))))
+    legal = p.shuffle("legal", ["Privacy", "Terms", "Contact", "Careers", "About", "Blog", "Press", "Partners", "Cookies"])
+    foot = _tag(p, p.pick("ft", ["footer", "div"]), "foot", _tag(p, "div", "wrap", (
+        p.pick("copy", ["&copy; {y} {s}", "{s} {y}", "Copyright {y} {s}", "&copy; {s}"]).replace("{y}", str(p.year)).replace("{s}", s)
+        + p.pick("co", ["", " Ltd", ", Inc.", " GmbH", " AB", " BV", " Pty", " LLC"]) + " "
+        + p.pick("fs", [" / ", " | ", " ", " &middot; "]).join(f"<a href=\"/\">{x}</a>" for x in legal[:p.r("ln").randint(2, 5)]))))
+    lang = p.pick("lang", ["en", "en-GB", "en-US"])
+    doctype = p.pick("dt", ["<!doctype html>", "<!DOCTYPE html>"])
+    nl = p.pick("nl", ["", "\n"])
+    return nl.join([doctype + f"<html lang=\"{lang}\"><head>", *[m for m in meta if m], "</head><body>",
+                    head, body, foot, "</body></html>"]).encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+
+def landing(p: Persona) -> bytes:
+    t, rec, met = p.things, p.record, p.metric
+    title = p.say("l0", "{" + t.capitalize() + "|" + rec.capitalize() + "s|Your " + t + "}{, sorted|, in order|, on time| made simple| without fuss| at a glance}")
+    lead = p.say("l1", "{Keep|Track|Follow|See|Manage} {every|each} " + rec + " {in|from} one {place|screen|system|view}{.|, and|; }"
+                 "{ see| watch| know} your " + met + " {before|long before|well before} {it slips|anyone asks|it hurts|the call comes}.")
+    note = p.say("l2", "{No card|Nothing to install|Set up in a day|Cancel any time|Free for small teams}{.|!|}")
+    hero = _tag(p, "section", "hero", _tag(p, "div", "wrap", "".join(p.shuffle("heroo", [
+        "<h1>" + e(title) + "</h1>" + _tag(p, "p", "lead", e(lead)),
+        "<p>" + _btn(p, "/login", _cta(p, "a")) + " " + _tag(p, "span", "small", e(note)) + "</p>"]))))
     cards = []
-    for name, price, sub, feats, pop in _TIERS:
-        items = "".join(f"<li>{html.escape(f)}</li>" for f in feats)
-        cls = "card tier pop" if pop else "card tier"
-        btn = "btn primary" if pop else "btn"
-        label = "Contact sales" if name == "Enterprise" else "Get started"
-        cards.append(
-            f"<div class=\"{cls}\"><h3>{html.escape(name)}</h3>"
-            f"<div class=\"price\">{html.escape(price)}</div>"
-            f"<div class=\"small\">{html.escape(sub)}</div><ul>{items}</ul>"
-            f"<a class=\"{btn}\" href=\"/login\">{label}</a></div>")
-    return _page(site, "Pricing", f"""
-<section class="section"><div class="wrap">
-<h1>Simple, usage based pricing</h1>
-<p class="lead">Start free and move up when your traffic does. Every plan includes the full API.</p>
-<div class="grid3">{''.join(cards)}</div>
-</div></section>""")
+    for i, area in enumerate(p.areas[:p.pick("cards", [3, 4, 6])]):
+        text = p.say(f"c{i}", "{" + "|".join([
+            "{Fewer|No more} {spreadsheets|emails|phone calls} {about|for|over} " + area.lower(),
+            area + " {that|which} {update|refresh|sync} {hourly|daily|by themselves|as you work}",
+            "{One|A single} {list|board|queue} for {all|every bit of} " + area.lower(),
+            "{Rules|Alerts|Reports} {you|your team|anyone} can {set|change|read} in {minutes|a minute|seconds}",
+            "{Built|Made|Shaped} {with|by|for} people who {run|own|handle} " + area.lower(),
+            "{Import|Bring|Load} " + area.lower() + " from {a file|any tool|email|the API}"]) + "}")
+        cards.append(_tag(p, "div", "card", f"<h3>{e(area)}</h3><p>{e(text)}.</p>"))
+    names = [p.name(f"cust{i}") + p.pick(f"cs{i}", ["", "", " Group", " & Co", " " + p.name(f"cu{i}")])
+             for i in range(p.r("custn").randint(3, 6))]
+    band = _tag(p, "section", "band", _tag(p, "div", "wrap", e(p.say("bw", "{Used by|Trusted by|Teams at|Customers:|In use at}"))
+                                           + " " + p.pick("bs", [", ", " / ", " · "]).join(e(n) for n in names)))
+    grid = _tag(p, "section", "main", _tag(p, "div", "wrap", "<h2>" + e(p.say("gh", "{What|All that|Everything} {it does|you get|is inside|we cover}"))
+                                           + "</h2>" + _tag(p, "div", "grid", "".join(cards))))
+    r = p.r("quote")
+    stat = _tag(p, "section", "main", _tag(p, "div", "wrap", _tag(p, "p", "lead", e(
+        p.say("q1", "{Customers|Teams|Users} {cut|improved|halved|bettered} " + met + " by ") + f"{r.randint(9, 61)}%"
+        + p.say("q2", " {in|within|after} ") + f"{r.randint(2, 11)} " + p.say("q3", "{weeks|months}") + "."))))
+    return _page(p, "landing", p.say("lt", "{Home|Welcome|Overview|" + t.capitalize() + " software|" + rec.capitalize() + " tracking}"),
+                 hero + "".join(p.shuffle("sections", [band, grid, stat])))
 
 
-def docs(site: str) -> bytes:
-    return _page(site, "API reference", """
-<section class="page"><div class="wrap">
-<h1>API reference</h1>
-<p class="lead">Base URL: this host. Authenticate with a bearer token from
-<code>POST /api/v1/auth/login</code>. The machine-readable spec is at
-<a href="/openapi.json">/openapi.json</a>.</p>
-<pre>GET  /api/v1/status
-POST /api/v1/auth/login        {"username": "...", "password": "..."}
-GET  /api/v1/users             Authorization: Bearer YOUR_API_KEY
-GET  /api/v1/users/{id}
-GET  /api/v1/keys
-POST /api/v1/admin/export
-POST /graphql</pre>
-<p>Rate limits apply per key. Tokens expire after 15 minutes.</p>
-</div></section>""")
+def pricing(p: Persona) -> bytes:
+    r = p.r("price")
+    cur = r.choice(("$", "€", "£", "US$ "))
+    base = r.choice((9, 12, 15, 19, 24, 29, 35, 39, 45, 49))
+    names = r.choice((("Free", "Team", "Business"), ("Starter", "Growth", "Scale"), ("Basic", "Plus", "Premium"),
+                      ("Solo", "Studio", "Company"), ("Bronze", "Silver", "Gold"), ("Small", "Medium", "Large")))
+    costs = [cur + "0" if r.random() < 0.5 else f"{cur}{base}", f"{cur}{base * r.randint(3, 6)}",
+             r.choice(("Custom", "On request", "Ask us", f"{cur}{base * r.randint(9, 18)}"))]
+    cards = []
+    for i, (name, cost) in enumerate(zip(names, costs)):
+        feats = [f"{r.randint(2, 90) * 10 ** (i + 1):,} {p.things}", f"{r.randint(1, 12) * (i + 1)} "
+                 + r.choice(("seats", "users", "logins", "people")), p.areas[i], p.areas[i + 2],
+                 r.choice(("Email help", "Chat help", "Phone support", "Forum access", "Named contact"))]
+        lis = "".join(f"<li>{e(f)}</li>" for f in p.shuffle(f"feat{i}", feats)[:r.randint(3, 5)])
+        cards.append(_tag(p, "div", "card", f"<h3>{name}</h3>" + _tag(p, "div", "tier", e(cost)) + f"<ul>{lis}</ul>"
+                          + _btn(p, "/login", _cta(p, str(i)))))
+    lead = p.say("pl", "{Pay|You pay} {for|by} {what you use|seat|the month|volume}. {Change|Switch|Leave} {any time|when you like|monthly}.")
+    h = p.say("ph", "{Plans|Pricing|Prices|What it costs|Pick a plan|Simple plans}{| for every team| that scale| and limits}")
+    return _page(p, "pricing", p.say("n1", "{Pricing|Plans|Prices|Cost}"), _tag(p, "section", "main", _tag(p, "div", "wrap", (
+        f"<h1>{e(h)}</h1>" + _tag(p, "p", "lead", e(lead)) + _tag(p, "div", "grid", "".join(cards))))))
 
 
-def status(site: str) -> bytes:
-    comps = ["REST API", "GraphQL", "Webhooks", "Dashboard", "Data pipeline"]
-    rows = "".join(
-        f"<div class=\"comp\"><span>{html.escape(c)}</span><span class=\"up\">Operational</span></div>"
-        for c in comps)
-    return _page(site, "Status", f"""
-<section class="page"><div class="wrap">
-<h1>System status</h1>
-<div class="status-banner">All systems operational</div>
-{rows}
-<p class="small">Uptime over the last 90 days: 99.98%.</p>
-</div></section>""")
+def docs(p: Persona) -> bytes:
+    from .pages import _operations
+    sep = " " * p.r("dsep").randint(1, 6)
+    lines = [f"{m.upper()}{sep}{path}" + (f"{sep}# {s}" if p.r("dc" + path).random() < 0.5 else "")
+             for path, m, s, _ in p.shuffle("dops", _operations(p))]
+    r = p.r("docs")
+    auth = p.say("d1", "{Send|Pass|Put|Add} {your|the|a} {token|key} {in|as|with} {the|an} Authorization {header|field}{.|, please.| {on|with|for} {each|every} {call|request}.}")
+    spec = p.say("d2", "{The|Our|A} {full|complete|current} {spec|schema|description} {is|lives|sits} {at|in|under}")
+    limit = p.say("d3", "{Limit|Quota|Rate limit}: ") + f"{r.randint(2, 60) * 10} " + p.say("d4", "{calls|requests} {a|per} {minute|hour}")
+    ttl = p.say("d5", "{Tokens|Keys|Sessions} {last|expire after|live for} ") + f"{r.choice((10, 15, 20, 30, 45, 60, 90))} " + p.say("d6", "{min|minutes}")
+    paras = [f"<p>{e(auth)}</p>", f"<p>{e(spec)} " + p.pick("dl", ["<a href=\"/openapi.json\">{}</a>", "<a href='/openapi.json'>{}</a>", "<b><a href=\"/openapi.json\">{}</a></b>",
+                                             "<code><a href=/openapi.json>{}</a></code>"]).format(p.say("dl2", "{openapi.json|this address|OpenAPI|JSON|here|this file}"))
+             + p.pick("dl3", [".</p>", "</p>", " (JSON).</p>", " - JSON.</p>"]),
+             f"<p>{e(limit)}. {e(ttl)}.</p>", _tag(p, "pre", "code", e("\n".join(lines)))]
+    h = p.say("dh", "{API|Developer|REST API} {reference|guide|docs|manual|notes}")
+    return _page(p, "docs", h, _tag(p, "section", "main", _tag(p, "div", "wrap", f"<h1>{e(h)}</h1>" + "".join(p.shuffle("dorder", paras)))))
 
 
-def login(site: str, csrf: str, error: bool = False, notice: str = "") -> bytes:
-    err = "<p class=\"error\">Invalid username or password.</p>" if error else ""
-    note = f"<p class=\"error\">{html.escape(notice)}</p>" if notice else ""
-    return _page(site, "Sign in", f"""
-<section class="page"><div class="wrap">
-<h1>Sign in</h1>
-<form class="login" method="post" action="/login" autocomplete="off">
-<input type="hidden" name="csrf" value="{html.escape(csrf)}">
-<label for="u">Username</label>
-<input id="u" type="text" name="username" maxlength="32" autocomplete="username" required>
-<label for="p">Password <span class="hint">(8 to 16 characters)</span></label>
-<input id="p" type="password" name="password" autocomplete="current-password" required>
-<button class="btn primary" type="submit">Sign in</button>
-{err}{note}
-</form>
-</div></section>""")
+def status(p: Persona) -> bytes:
+    up = p.say("s1", "{Up|Operational|Online|OK|Normal|Running}")
+    comps = p.shuffle("scomp", p.areas + ["API", "Web app", "Sign in", "Email"])[:p.r("sn").randint(4, 8)]
+    rows = "".join(_tag(p, "div", "row", f"<span>{e(c)}</span>" + _tag(p, "span", "ok", up)) for c in comps)
+    banner = p.say("s2", "{All|Every} {systems|services|parts} {are|look} {up|fine|well|healthy|normal}")
+    pct = f"{99 + p.r('pct').randint(80, 99) / 100:.2f}%"
+    tail = p.say("s3", "{Uptime|Availability} {this|last} {month|quarter|year}: ") + pct
+    h = p.say("sh", "{Status|System status|Service health|Uptime|Is it up?}")
+    return _page(p, "status", h, _tag(p, "section", "main", _tag(p, "div", "wrap", (
+        f"<h1>{e(h)}</h1>" + "".join(p.shuffle("so", [_tag(p, "p", "ok", e(banner)), rows, _tag(p, "p", "small", e(tail))]))))))
 
 
-def simple(site: str, title: str, text: str) -> bytes:
-    return _page(site, title,
-                 f"<section class=\"page\"><div class=\"wrap\"><h1>{html.escape(title)}</h1>"
-                 f"<p>{html.escape(text)}</p></div></section>")
+def login(p: Persona, csrf: str, error: bool = False, notice: str = "") -> bytes:
+    lo, hi = p.password_hint
+    hint = p.say("lh", f"{{{lo} to {hi} characters|{lo}-{hi} characters|Between {lo} and {hi} characters|Length: {lo} to {hi}}}")
+    err = _tag(p, "p", "err", e(p.say("le", "{Wrong|Incorrect|Invalid|Unknown} {username or password|login|details|credentials}{.|}"))) if error else ""
+    note = _tag(p, "p", "err", e(notice)) if notice else ""
+    uid, pid = p.word("uid", 1), p.word("pid")
+    h = p.say("lt1", "{Sign in|Log in|Welcome back|Login|Account login}")
+
+    def field(kind: str, name: str, fid: str, label: str, more: str) -> str:
+        attrs = p.shuffle("in" + name, [f"type=\"{kind}\"", f"name=\"{name}\"", f"id=\"{fid}\"", "required", more])
+        return f"<label for=\"{fid}\">{label}</label><input " + " ".join(a for a in attrs if a) + ">"
+
+    form_attrs = p.shuffle("fa", ["method=\"post\"", "action=\"/login\"", f"class=\"{p.cls('form')}\""])
+    return _page(p, "login", h, _tag(p, "section", "main", _tag(p, "div", "wrap", (
+        f"<h1>{e(h)}</h1><form {' '.join(form_attrs)}>"
+        f"<input type=\"hidden\" name=\"csrf\" value=\"{e(csrf)}\">"
+        + field("text", "username", uid, e(p.say("lu", "{Username|User|User name|Login|Account}")), "maxlength=\"32\"")
+        + field("password", "password", pid, e(p.say("lp", "{Password|Your password|Passphrase}")) + " "
+                + _tag(p, "span", "small", f"({e(hint)})"), "")
+        + f"<button {' '.join(p.shuffle('ba', ['type=' + chr(34) + 'submit' + chr(34), 'class=' + chr(34) + p.cls('btn') + chr(34)]))}>"
+        + e(p.say("lb", "{Sign in|Log in|Continue|Go|Enter|Next}")) + f"</button>{err}{note}</form>"))))
+
+
+def too_many(p: Persona) -> str:
+    return p.say("tm", "{Too many|Several} {attempts|tries|failed logins}. {Try|Come back|Wait and try} {later|again later}.")

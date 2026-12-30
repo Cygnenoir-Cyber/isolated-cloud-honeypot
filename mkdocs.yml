@@ -38,6 +38,7 @@ nav:
   - Operator console: console.md
   - Map and AbuseIPDB: lookups.md
   - Logs and data: logs-and-data.md
+  - Checks and reporting: reporting.md
   - Security model: security.md
   - Updating: updating.md
   - Costs: costs.md

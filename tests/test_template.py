@@ -143,7 +143,7 @@ def test_instance_role_is_narrow(tpl):
     assert actions == {"s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket"}
     put = next(s for s in _statements(role) if s.get("Sid") == "WriteLogsAndCaptures")
     prefixes = sorted(r["Fn::Sub"].split("${AWS::Region}/")[1] for r in put["Resource"])
-    assert prefixes == ["captures/*", "cygne-app-logs/AWSLogs/*", "outbox/central/*"]
+    assert prefixes == ["captures/*", "cygne-app-logs/AWSLogs/*", "outbox/central/*", "status/*"]
 
 
 def _prefixes(st):
@@ -163,7 +163,7 @@ def test_instance_role_intel_and_restore_statements(tpl):
     assert _prefixes(stmts["RemoveIntelKey"]) == ["intel/config/*"]
     assert stmts["ReadIntelGeoAndHistory"]["Action"] == "s3:GetObject"
     assert _prefixes(stmts["ReadIntelGeoAndHistory"]) == \
-        ["captures/*", "geo/*", "intel/results/*", "intel/status.json"]
+        ["captures/*", "geo/*", "intel/results/*", "intel/status.json", "selftest/control.json"]
     listing = stmts["ListHistory"]
     assert listing["Action"] == "s3:ListBucket" and _prefixes(listing) == [""]
     assert listing["Condition"] == {"StringEquals": vpce, "StringLike": {"s3:prefix": "captures/*"}}
@@ -265,3 +265,74 @@ def test_cfn_lint():
     proc = subprocess.run([exe, "--regions", "us-east-1", "eu-north-1", "ap-south-1",
                            "--", TEMPLATE], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def refs(node):
+    """Every resource, parameter or condition a piece of the template names."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ("Ref", "Condition") and isinstance(v, str):
+                yield v
+            elif k == "Fn::GetAtt":
+                yield (v if isinstance(v, str) else v[0]).split(".")[0]
+            elif k == "Fn::If":
+                yield v[0]
+                yield from refs(v[1:])
+            elif k == "Fn::Sub":
+                text = v if isinstance(v, str) else v[0]
+                yield from (x.split(".")[0] for x in re.findall(r"\$\{([A-Za-z0-9.]+)\}", text))
+            else:
+                yield from refs(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from refs(v)
+
+
+def test_reporting_off_creates_nothing(tpl):
+    p = tpl["Parameters"]["Reporting"]
+    assert p["Default"] == "off" and p["AllowedValues"] == ["off", "dry-run"]  # strings, not YAML booleans
+    parts = tpl["Conditions"]["HasReporting"]["Fn::And"]
+    assert {"Fn::Not": [{"Fn::Equals": [{"Ref": "Reporting"}, "off"]}]} in parts
+    mine = {n for n, r in tpl["Resources"].items() if n.startswith("Report") or "ReportCodeKey" in set(refs(r))}
+    assert mine == {"ReportLogGroup", "ReportRole", "ReportFunction", "ReportSchedule", "ReportSchedulePermission"}
+    for name in mine:
+        assert tpl["Resources"][name]["Condition"] == "HasReporting", name
+    # and nothing that always exists depends on them
+    for name, r in tpl["Resources"].items():
+        if name not in mine:
+            assert not mine & set(refs(r)), name
+
+
+def test_report_function_can_only_write_previews(tpl):
+    fn = res(tpl, "ReportFunction")
+    names = " ".join(fn["Environment"]["Variables"]).upper()
+    assert "URL" not in names and "KEY" not in names and "PLATFORM" not in names and "VpcConfig" not in fn
+    stmts = {s["Sid"]: s for s in _statements(res(tpl, "ReportRole"))}
+    assert set(stmts) == {"Logs", "ReadCaptures", "ListCaptures", "WritePreview"}
+    assert _prefixes(stmts["ReadCaptures"]) == ["captures/*", "reports/state.json", "status/*"]
+    assert _prefixes(stmts["WritePreview"]) == ["reports/*"]
+
+
+def test_selftest_function(tpl):
+    for name in ("SelfTestLogGroup", "SelfTestRole", "SelfTestFunction", "SelfTestSchedule",
+                 "SelfTestSchedulePermission"):
+        assert tpl["Resources"][name]["Condition"] == "HasSelfTest", name
+    fn = res(tpl, "SelfTestFunction")
+    assert "VpcConfig" not in fn  # its requests come from the internet
+    assert fn["Environment"]["Variables"]["TARGET"] == {"Fn::GetAtt": "Instance.PublicIp"}
+    assert res(tpl, "SelfTestSchedule")["ScheduleExpression"] == "rate(1 hour)"
+    stmts = {s["Sid"]: s for s in _statements(res(tpl, "SelfTestRole"))}
+    assert _prefixes(stmts["WriteOwnState"]) == ["selftest/*"]
+
+
+def test_every_reference_exists(tpl):
+    known = set(tpl["Resources"]) | set(tpl["Parameters"]) | set(tpl["Conditions"]) | {"Bucket", "IntelEnabled"}
+    for section in ("Conditions", "Resources", "Outputs"):
+        for r in refs(tpl[section]):
+            assert r in known or r.startswith("AWS"), r
+
+
+def test_cheapest_instance_by_default(tpl):
+    p = tpl["Parameters"]
+    assert p["InstanceType"]["Default"] == "t4g.micro" and p["ImageId"]["Default"].endswith("arm64")
+    assert p["SiteName"]["Default"] == ""

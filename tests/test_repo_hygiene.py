@@ -64,18 +64,21 @@ def test_no_account_ids_keys_or_private_keys():
         assert "$argon2id$v=19$m=" not in text or rel.startswith(("tests/", "honeypot/auth.py")), rel
 
 
-def test_fake_secrets_are_obvious_canaries():
-    from honeypot import pages
-    for doc in (pages.dotenv("abcd1234"), pages.git_config("abcd1234"), pages.config_json("abcd1234")):
-        text = doc.decode()
-        for value in re.findall(r"CANARY-[^\s\"@]+", text):
-            assert value.endswith("NOT-A-SECRET")
-        assert not re.search(r"\b(AKIA|sk-|ghp_|xox[bp]-|AIza)", text)
+def test_planted_secrets_match_no_provider_format():
+    from honeypot.persona import PROVIDER_RE, Persona
+    for i in range(50):
+        for value in Persona("seed%04d" % i).secrets.values():
+            assert not PROVIDER_RE.search(value)
+            assert not re.search(r"\b(AKIA|ASIA|sk-|ghp_|glpat-|xox[bp]-|AIza|eyJ)", value)
 
 
 def test_ui_text_has_no_dashes():
     from honeypot import pages, site_pages
-    blobs = [site_pages.landing("Acme"), site_pages.docs("Acme"),
-             site_pages.login("Acme", "x" * 43, True, "n"), site_pages.CSS, pages.llms_txt("Acme"), pages.ROBOTS]
+    from honeypot.persona import Persona
+    blobs = []
+    for i in range(20):
+        p = Persona("seed%04d" % i)
+        blobs += [site_pages.landing(p), site_pages.docs(p), site_pages.pricing(p), site_pages.status(p),
+                  site_pages.login(p, "x" * 43, True, "n"), site_pages.css(p), pages.llms_txt(p), pages.robots(p)]
     for b in blobs:
         assert DASHES.isdisjoint(b.decode("utf-8")), b[:40]

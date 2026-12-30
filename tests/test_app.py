@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import glob
 import gzip
+import hashlib
+import html
 import http.client
 import json
 import os
@@ -16,7 +19,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from honeypot import cygne_access
+from honeypot import cygne_access, site_pages
 from honeypot.auth import OperatorAuth
 from honeypot.config import Config
 from honeypot.handler import SECURITY_HEADERS
@@ -31,11 +34,11 @@ MARK = "zq7Rm4rk3r"  # never appears in any page
 def app(tmp_path, tls_files, operator_secret):
     cert, key = tls_files
     cfg = Config({
-        "site_name": "Acme Data Exchange", "target": "honeypot-test", "env": "test",
+        "target": "honeypot-test", "env": "test",
         "account_id": "000000000000", "region": "eu-north-1", "instance_id": "i-test",
         "bind": "127.0.0.1", "http_port": 0, "https_port": 0, "tls_cert": cert, "tls_key": key,
         "db_path": str(tmp_path / "captures.db"), "credential_path": "",
-        "canary_id": "c4n4ryC4n4ry", "log_destination": "both", "regional_bucket": "regional",
+        "persona_seed": "c4n4ryC4n4ry", "log_destination": "both", "regional_bucket": "regional",
         "central_account_id": "111111111111", "central_region": "us-east-1",
         "sink": "local", "local_dir": str(tmp_path / "out"),
     })
@@ -109,11 +112,16 @@ def long_path(p):
 
 def login_session(app, password, username=None):
     r, d = req(app, "GET", "/login", tls=True)
-    pre = re.search(r"__Host-pre=([^;]+)", r.getheader("Set-Cookie")).group(1)
+    pre = r.getheader("Set-Cookie").split(";")[0]
     csrf = re.search(rb'name="csrf" value="([^"]+)"', d).group(1).decode()
     form = urlencode({"username": username or "op-tester", "password": password, "csrf": csrf})
     return req(app, "POST", "/login", form, {"Content-Type": "application/x-www-form-urlencoded",
-                                             "Cookie": "__Host-pre=" + pre}, tls=True)
+                                             "Cookie": pre}, tls=True)
+
+
+def sid_of(app, resp):
+    cookies = " ".join(v for k, v in resp.getheaders() if k == "Set-Cookie")
+    return re.search(re.escape(app.persona.session_cookie) + "=([^;]+)", cookies).group(1)
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +129,7 @@ def login_session(app, password, username=None):
 PATHS = ["/", "/docs", "/login", "/console", "/robots.txt", "/llms.txt", "/openapi.json",
          "/.env", "/.git/config", "/config.json", "/admin", "/api/v1/status", "/api/v1/users",
          "/api/v1/users/42", "/api/v1/keys", "/api/v1/admin/export", "/graphql",
-         "/sitemap.xml", "/.well-known/security.txt", "/static/app.css", "/nothing-here"]
+         "/sitemap.xml", "/.well-known/security.txt", "/assets/site.css", "/nothing-here"]
 
 
 @pytest.mark.parametrize("tls", [False, True])
@@ -136,10 +144,13 @@ def test_no_input_is_reflected_and_headers_are_set(app, tls):
             blob = d + "".join(f"{k}:{v}" for k, v in r.getheaders()).encode()
             assert MARK.encode() not in blob, (method, path)
             got = dict(r.getheaders())
-            for k, v in SECURITY_HEADERS:
+            for k, v in app.decoy_headers:
                 assert got.get(k) == v, (path, k)
+            assert got["X-Content-Type-Options"] == "nosniff"
+            assert set(got["Content-Security-Policy"].split("; ")) == set(
+                dict(SECURITY_HEADERS)["Content-Security-Policy"].split("; "))
             assert got.get("Connection") == "close"
-            assert got.get("Server") == "nginx"
+            assert got.get("Server") == app.persona.server_header
 
 
 def test_every_request_is_captured(app):
@@ -155,8 +166,38 @@ def test_every_request_is_captured(app):
     assert env["src_ip"] == "127.0.0.1" and env["src_port"] > 0
     assert api["listener"] == "https" and api["ja4"].startswith("t1") and api["tls_version"]
     assert api["attempted_user"] == "admin" and api["auth"] == "failed"
-    assert b"hunter2" in api["body_sample"]  # decoy credentials are intel
-    assert api["body_sha256"] and api["body_read"] == len(api["body_sample"])
+    assert b"hunter2" not in api["body_sample"] and b"masked:7:" in api["body_sample"]
+    assert api["body_sha256"] == hashlib.sha256(api["body_sample"]).hexdigest()  # taken after masking
+    assert [m["id"] for m in json.loads(env["rules_json"])] == ["HP-0100"] and env["rules_version"]
+    assert env["session_id"] and env["held"] == "source_address"  # 127.0.0.1 is not a public source
+
+
+def test_no_captured_password_reaches_disk(app):
+    """The same password through every door, then a search of every file."""
+    pw = "Tr0ub4dor-and-3"
+    b64 = base64.b64encode(("bob:" + pw).encode()).decode()
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    for tls in (False, True):
+        req(app, "POST", "/login", urlencode({"username": "bob", "password": pw, "csrf": "x"}), form, tls=tls)
+        req(app, "POST", "/api/v1/auth/login", json.dumps({"username": "bob", "password": pw}), tls=tls)
+        req(app, "POST", "/wp-login.php", "log=bob&pwd=" + pw, form, tls=tls)
+        req(app, "GET", "/admin", headers={"Authorization": "Basic " + b64}, tls=tls)
+        req(app, "GET", "/x?user=bob&password=" + pw, headers={"Referer": "http://a/?password=" + pw}, tls=tls)
+        req(app, "GET", "/", headers={"Cookie": "session=" + pw, "X-Api-Key": pw}, tls=tls)
+    raw(app.http_port, ("PASS " + pw + "\r\n\r\n").encode())
+    raw(app.http_port, ("GET /?password=" + pw + " HTTP/9.9 x\r\n\r\n").encode())
+    assert len(rows(app)) >= 13
+    flush_and_load(app)
+    app.export_captures()
+    seen = 0
+    for root in (app.out, os.path.dirname(app.cfg.db_path)):
+        for d, _, names in os.walk(root):
+            for n in names:
+                data = open(long_path(os.path.join(d, n)), "rb").read()
+                data = gzip.decompress(data) if n.endswith(".gz") else data
+                assert pw.encode() not in data and b64.encode() not in data, n
+                seen += 1
+    assert seen >= 4
 
 
 def test_records_validate_and_map_correctly(app, file_validator):
@@ -193,15 +234,15 @@ def test_operator_login_over_https(app, operator_secret, file_validator):
     r, d = login_session(app, operator_secret["password"])
     assert r.status == 303 and r.getheader("Location") == "/console"
     cookies = [v for k, v in r.getheaders() if k == "Set-Cookie"]
-    sid = re.search(r"__Host-sid=([^;]+)", " ".join(cookies)).group(1)
+    sid = sid_of(app, r)
     assert any("Secure; HttpOnly; SameSite=Strict" in c for c in cookies)
-    r, d = req(app, "GET", "/console", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
+    r, d = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
     assert r.status == 200 and b"Operator console" in d
     # the console is HTTPS-only and session-bound
-    r, _ = req(app, "GET", "/console", headers={"Cookie": "__Host-sid=" + sid})
+    r, _ = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + sid})
     assert r.status == 404
-    r, _ = req(app, "GET", "/console", headers={"Cookie": "__Host-sid=" + "B" * 43}, tls=True)
-    assert r.status == 303
+    r, _ = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + "B" * 43}, tls=True)
+    assert r.status == 404
     # the password is never stored: not in SQLite, not in any log file
     files = flush_and_load(app)
     for f in glob.glob(os.path.join(app.out, "**", "*.gz"), recursive=True):
@@ -214,16 +255,16 @@ def test_operator_login_over_https(app, operator_secret, file_validator):
     assert ok and ok[0]["additionalEventData"]["cygne"]["user"] == "op-tester"
     assert ok[0]["additionalEventData"]["cygne"]["dst"] == "auth"
     # logout needs the console CSRF token
-    r, d = req(app, "GET", "/console", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
+    r, d = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
     tok = re.search(rb'name="csrf" value="([^"]+)"', d).group(1).decode()
     r, _ = req(app, "POST", "/logout", "csrf=" + "C" * 43,
-               {"Cookie": "__Host-sid=" + sid, "Content-Type": "application/x-www-form-urlencoded"}, tls=True)
+               {"Cookie": app.persona.session_cookie + "=" + sid, "Content-Type": "application/x-www-form-urlencoded"}, tls=True)
     assert r.status == 403
     r, _ = req(app, "POST", "/logout", "csrf=" + tok,
-               {"Cookie": "__Host-sid=" + sid, "Content-Type": "application/x-www-form-urlencoded"}, tls=True)
+               {"Cookie": app.persona.session_cookie + "=" + sid, "Content-Type": "application/x-www-form-urlencoded"}, tls=True)
     assert r.status == 303
-    r, _ = req(app, "GET", "/console", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
-    assert r.status == 303
+    r, _ = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
+    assert r.status == 404
 
 
 def test_login_over_plain_http_never_succeeds(app, operator_secret):
@@ -237,8 +278,9 @@ def test_login_over_plain_http_never_succeeds(app, operator_secret):
 
 def test_login_page_bait_and_real_limit(app, operator_secret):
     r, d = req(app, "GET", "/login", tls=True)
-    assert b"8 to 16 characters" in d
-    pw_input = re.search(rb'<input id="p"[^>]*>', d).group(0)
+    lo, hi = app.persona.password_hint
+    assert re.search(rb"%d\D{1,20}%d" % (lo, hi), d)
+    pw_input = re.search(rb'<input [^>]*type="password"[^>]*>', d).group(0)
     assert b"maxlength" not in pw_input
     r, _ = login_session(app, operator_secret["password"] + "x")  # 121 characters
     assert r.status == 401
@@ -250,16 +292,16 @@ def test_login_without_csrf_cookie_fails_and_locks(app, operator_secret):
         r, _ = req(app, "POST", "/login", form, {"Content-Type": "application/x-www-form-urlencoded"}, tls=True)
         assert r.status == 401
     r, d = login_session(app, operator_secret["password"])
-    assert r.status == 429 and b"Too many attempts" in d
+    assert r.status == 429 and html.escape(site_pages.too_many(app.persona)).encode() in d
 
 
 def test_cross_site_post_refused(app, operator_secret):
     r, d = req(app, "GET", "/login", tls=True)
-    pre = re.search(r"__Host-pre=([^;]+)", r.getheader("Set-Cookie")).group(1)
+    pre = r.getheader("Set-Cookie").split(";")[0]
     csrf = re.search(rb'name="csrf" value="([^"]+)"', d).group(1).decode()
     form = urlencode({"username": "op-tester", "password": operator_secret["password"], "csrf": csrf})
     r, _ = req(app, "POST", "/login", form, {"Content-Type": "application/x-www-form-urlencoded",
-                                             "Cookie": "__Host-pre=" + pre,
+                                             "Cookie": pre,
                                              "Sec-Fetch-Site": "cross-site"}, tls=True)
     assert r.status == 401
 
@@ -268,23 +310,24 @@ def test_console_escapes_captured_data(app, operator_secret):
     evil = "<script>alert(1)</script>"
     req(app, "GET", "/x?a=<img%20src=x%20onerror=alert(1)>", headers={"User-Agent": evil})
     r, _ = login_session(app, operator_secret["password"])
-    sid = re.search(r"__Host-sid=([^;]+)", " ".join(v for k, v in r.getheaders() if k == "Set-Cookie")).group(1)
-    r, d = req(app, "GET", "/console", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
+    sid = sid_of(app, r)
+    r, d = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
     assert r.status == 200 and b"<script>alert" not in d and b"<img src=x" not in d
     assert b"&lt;img%20src=x%20onerror=alert(1)&gt;" in d
-    r, d = req(app, "GET", "/console/ip/127.0.0.1", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
+    r, d = req(app, "GET", "/console/ip/127.0.0.1", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
     assert r.status == 200 and b"<script>alert" not in d
     assert b"&lt;script&gt;alert(1)&lt;/script&gt;" in d
 
 
 def test_canary_replay_is_flagged(app):
     r, d = req(app, "GET", "/.env")
-    token = re.search(rb"API_TOKEN=(\S+)", d).group(1).decode()
-    assert "NOT-A-SECRET" in token and "CANARY" in token
+    token = app.persona.secrets["APITOKEN"]
+    assert token.encode() in d
     r, d = req(app, "GET", "/api/v1/users", headers={"Authorization": "Bearer " + token}, tls=True)
-    assert r.status == 200 and b"example.invalid" in d
+    assert r.status == 200 and app.persona.secrets["USERS"].encode() in d
     last = rows(app)[-1]
-    assert last["canary"] == "replayed" and last["auth"] == "forged"
+    assert last["canary"] == "replayed" and last["auth"] == "forged" and last["canary_label"] == "APITOKEN"
+    assert token not in json.dumps(last, default=str)  # saved as a tag, not as the value
 
 
 def test_method_not_allowed_and_head(app):
@@ -298,7 +341,7 @@ def test_method_not_allowed_and_head(app):
 
 def test_malformed_and_oversized_and_proxy_requests(app, file_validator):
     out = raw(app.http_port, b"\x00\x01GARBAGE\r\n\r\n")
-    assert out.startswith(b"HTTP/1.1 400") or out == b"" or b"Bad request" in out
+    assert out.startswith(b"HTTP/1.1 400") or out == b"" or b"400" in out
     out = raw(app.http_port, b"GET /" + b"a" * 9000 + b" HTTP/1.1\r\n\r\n")
     assert out.startswith(b"HTTP/1.1 414")
     out = raw(app.http_port, b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
@@ -316,7 +359,7 @@ def test_malformed_and_oversized_and_proxy_requests(app, file_validator):
 
 def test_plain_http_on_tls_port_and_tls_on_http_port(app):
     out = raw(app.https_port, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-    assert out.startswith(b"HTTP/1.1 400") and b"HTTPS port" in out
+    assert out.startswith(b"HTTP/1.1 400")
     assert rows(app)[-1]["listener"] == "https-plain"
     s = socket.create_connection(("127.0.0.1", app.http_port), timeout=5)
     try:

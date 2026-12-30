@@ -2,8 +2,8 @@
 
 The handler resolves every path equal to /console or under /console/ through
 route_for() and hands the request to dispatch(). Without an operator session
-pages redirect to /login and the API and assets answer 404, so strangers never
-learn that either exists. Every response from here carries CONSOLE_CSP.
+every path answers 404 like any unknown path, so strangers never learn that it
+exists. Every response from here carries CONSOLE_CSP.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ PAGES = {"/console", "/console/feed", "/console/map", "/console/ips", "/console/
 
 RANGES: Dict[str, float] = {"1h": 3600.0, "24h": 86400.0, "7d": 7 * 86400.0, "30d": 30 * 86400.0}
 DEFAULT_RANGE = "24h"
-UA_CLASSES = ("ai_crawler", "ai_agent", "scanner", "crawler", "script", "browser", "none",
+UA_CLASSES = ("ai_crawler", "ai_agent", "scanner", "crawler", "script", "automation", "browser", "none",
               "unknown")
 BANDS = ("high", "medium", "low", "unknown")
 FILTER_RULES: Dict[str, Any] = {
@@ -242,14 +242,12 @@ def dispatch(handler: Any, route: str, method: str) -> Any:
 
     not_found = plain(404, "Not found")
     if not handler.is_tls:
-        return Response(404, b"Not found\n", TEXT)
+        return handler._unmatched(method)
     th = handler._session()
     if not th:
-        # Strangers get the same answer and headers as anywhere else on the
-        # site, so nothing hints that a console exists.
-        # The same for every /console path, whatever the method, so no route
-        # name can be confirmed.
-        return Response(303, b"", TEXT, [("Location", "/login")])
+        # Strangers get exactly what any unknown path gets, whatever the
+        # method, so nothing hints that a console exists.
+        return handler._unmatched(method)
     if route not in METHODS or method not in METHODS[route]:  # /console/{unmatched}
         return not_found
 

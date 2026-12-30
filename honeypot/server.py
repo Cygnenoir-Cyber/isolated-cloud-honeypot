@@ -15,11 +15,15 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import cygne_access, fingerprint, geo, intel, restore
+from . import (checks, cygne_access, fingerprint, geo, intel, masking, pages, persona, restore, rules, selfcheck,
+               site_pages)
 from .auth import OperatorAuth, load_credential
 from .config import Config
-from .handler import BODY_SAMPLE, DST, NO_BODY_SAMPLE_ROUTES, Handler
-from .store import Store, export_lines
+from .handler import (BODY_SAMPLE, DST, HEADER_VALUE_MAX, HTML, JSON, NO_BODY_SAMPLE_ROUTES, TEXT, Handler,
+                      decoy_headers)
+from .masking import mask_username
+from .selfcheck import MARKER_HEADER
+from .store import OPERATOR, SELF_TEST, VISITOR, Store, export_lines
 
 PEEK_MAX = 16 * 1024 + 5
 PEEK_WAIT_S = 5.0
@@ -241,9 +245,16 @@ class App:
                  auth: Optional[OperatorAuth] = None, store: Optional[Store] = None) -> None:
         self.cfg = cfg
         self.started = time.time()
-        self.canary_id = cfg.canary_id
+        self.persona = persona.Persona(cfg.persona_seed, cfg.site_name, cfg.server_header)
+        self.decoy_headers = decoy_headers(self.persona)
+        self.rules = rules.load()
+        self.masker = masking.Masker(masking.load_key(cfg.mask_key_path))
+        self.sessions = checks.Sessions()
+        self.seen = checks.Seen()
         self.dropped_connections = 0
         self.store = store or Store(cfg.db_path)
+        self.store.mask_stored(self.masker)
+        self.selfcheck = selfcheck.SelfCheck(self)
         self.auth = auth
         if self.auth is None and cfg.credential_path and os.path.exists(cfg.credential_path):
             username, encoded = load_credential(cfg.credential_path)
@@ -303,7 +314,11 @@ class App:
             "files written": str(self.batcher.files_written),
             "records dropped": str(self.batcher.dropped),
             "connections dropped": str(self.dropped_connections),
-            "canary id": self.canary_id,
+            "sensor id": self.cfg.sensor_id or "none",
+            "rule set": self.rules.version,
+            "data": ("no self-test has passed yet" if not self.selfcheck.result.get("failures")
+                     and not self.selfcheck.last_pass and self.selfcheck.own_ok else
+                     "unverified" if self.selfcheck.unverified else "verified"),
         }
 
     # -- recording --------------------------------------------------------------
@@ -320,48 +335,93 @@ class App:
         except Exception as exc:  # noqa: BLE001
             self._log_error("record_connection", exc)
 
+    def document(self, route: str) -> Optional[Tuple[bytes, str]]:
+        """(body, content type) of a fixed page, rendered once per start."""
+        p = self.persona
+        make: Dict[str, Tuple[Callable[[Any], bytes], str]] = {
+            "/": (site_pages.landing, HTML), "/pricing": (site_pages.pricing, HTML),
+            "/docs": (site_pages.docs, HTML), "/status": (site_pages.status, HTML),
+            "/{stylesheet}": (site_pages.css, "text/css; charset=utf-8"),
+            "/robots.txt": (pages.robots, TEXT), "/sitemap.xml": (pages.sitemap, "application/xml"),
+            "/llms.txt": (pages.llms_txt, "text/markdown; charset=utf-8"),
+            "/.well-known/security.txt": (pages.security_txt, TEXT),
+            "/openapi.json": (pages.openapi, JSON), "/swagger.json": (pages.openapi, JSON),
+            "/.env": (pages.dotenv, TEXT), "/.git/config": (pages.git_config, TEXT),
+            "/config.json": (pages.config_json, JSON), "/api/v1/status": (pages.status_json, JSON),
+        }
+        if route not in make:
+            return None
+        fn, ctype = make[route]
+        if route not in p.pages:
+            p.pages[route] = fn(p)
+        return p.pages[route], ctype
+
     def record_request(self, h: Handler) -> None:
         ctx = h.ctx
         tls = h.tls_info
-        headers = h._headers_list()
-        names = [n for n, _ in headers]
+        raw_headers = h._headers_list()
+        names = [n for n, _ in raw_headers]
         hdr = getattr(h, "headers", None)
-        ua = hdr.get("User-Agent") if hdr is not None else None
-        host = hdr.get("Host") if hdr is not None else None
-        ua_class, ua_family = fingerprint.classify_user_agent(ua)
         route = ctx.get("route") or "/{malformed}"
         listener = h.server.listener_name + ("-plain" if h.plain_on_tls else "")
         latency = (time.monotonic() - h.t0) * 1000.0
         status = h.resp_status or 400
-        body = h.body or b""
-        sample = None if route in NO_BODY_SAMPLE_ROUTES else body[:BODY_SAMPLE]
-        operator = bool(ctx.get("operator"))
+        raw_body = h.body or b""
+        # Everything below uses the masked request. Nothing raw is stored,
+        # exported, logged or hashed. Values are clipped after masking, so a
+        # cut never leaves half a password behind.
+        m = self.masker.request(ctx.get("path") or "", ctx.get("query") or "", raw_headers, raw_body)
+        if ctx.get("canary_label"):  # keep the label, not the planted value
+            drop = self.persona.without_secrets
+            m.path, m.query, m.headers = drop(m.path), drop(m.query), [[drop(k), drop(v)] for k, v in m.headers]
+            m.body = drop(m.body.decode("latin-1")).encode("latin-1", "replace")
+        headers = [[k, v[:HEADER_VALUE_MAX]] for k, v in m.headers]
+        ua, host = m.header("User-Agent"), m.header("Host")
+        ua_class, ua_family = fingerprint.classify_user_agent(ua)
+        no_body = route in NO_BODY_SAMPLE_ROUTES
+        sample = b"" if no_body else m.body[:BODY_SAMPLE]
+        kind_of = OPERATOR if ctx.get("operator") else VISITOR
+        if kind_of == VISITOR and self.selfcheck.take(hdr.get(MARKER_HEADER) if hdr is not None else None):
+            kind_of = SELF_TEST
         method = h.command if (h.command and cygne_access.METHOD_RE.match(h.command)) else "INVALID"
         if ctx.get("malformed"):
             method = "INVALID"
-        path = (ctx.get("path") or "")[:4096]
-        query = (ctx.get("query") or "")[:4096]
+        path, query = m.path[:4096], m.query[:4096]
         auth = ctx.get("auth") or "none"
         canary = ctx.get("canary")
-        self.store.add_request({
-            "ts": h.ts, "listener": listener, "src_ip": h.client_address[0],
-            "src_port": h.client_address[1], "method": (h.command or "")[:32] or None,
+        attempted = mask_username(ctx.get("attempted_user"))
+        order_hash = fingerprint.header_order_hash(names) if names else None
+        src_ip = h.client_address[0]
+        row = {
+            "ts": h.ts, "listener": listener, "src_ip": src_ip,
+            "src_port": h.client_address[1], "method": m.scrub(h.command or "")[:32] or None,
             "path": path, "query": query or None, "route": route,
             "http_version": (h.request_version or "")[:16], "host": (host or "")[:255] or None,
             "host_kind": fingerprint.host_kind(host), "user_agent": (ua or "")[:1024] or None,
             "ua_class": ua_class, "ua_family": ua_family,
-            "headers_json": json_dumps(headers),
-            "header_order_hash": fingerprint.header_order_hash(names) if names else None,
-            "content_length": ctx.get("content_length"), "body_read": len(body),
-            "body_sha256": hashlib.sha256(body).hexdigest() if body and route not in NO_BODY_SAMPLE_ROUTES else None,
-            "body_sample": sample if sample else None,
+            "headers_json": json_dumps(headers), "header_order_hash": order_hash,
+            "content_length": ctx.get("content_length"), "body_read": len(raw_body),
+            "body_sha256": None if no_body else m.body_sha256,
+            "body_sample": sample or None,
             "status": status, "resp_bytes": h.resp_bytes, "latency_ms": round(latency, 1),
-            "auth": auth, "attempted_user": ctx.get("attempted_user"), "canary": canary,
+            "auth": auth, "attempted_user": attempted, "canary": canary,
             "tls_version": tls.get("tls_version"), "tls_cipher": tls.get("tls_cipher"),
             "ja3": tls.get("ja3"), "ja3_hash": tls.get("ja3_hash"), "ja4": tls.get("ja4"),
-            "sni": tls.get("sni"), "alpn": tls.get("alpn"), "tls_offered": tls.get("tls_versions"),
-            "operator": 1 if operator else 0,
-        })
+            "sni": m.scrub(tls["sni"]) if tls.get("sni") else tls.get("sni"),
+            "alpn": tls.get("alpn"), "tls_offered": tls.get("tls_versions"),
+            "operator": kind_of, "canary_label": ctx.get("canary_label"),
+            "session_id": self.sessions.id_for(src_ip, tls.get("ja4") or order_hash or "", h.ts),
+            "rules_version": self.rules.version, "release": self.cfg.release_sha256 or None,
+            "last_pass": self.selfcheck.last_pass, "unverified": 1 if self.selfcheck.unverified else 0,
+        }
+        found = self.rules.match(row) if kind_of != OPERATOR else []
+        row["rules_json"] = json_dumps(found)
+        if kind_of != OPERATOR:
+            why = checks.check_record(row, self.rules, time.time(), self.seen, self.selfcheck.passwords)
+            if self.auth and attempted == self.auth.username:
+                why = why + ["operator_name"]  # the operator mistyping, or somebody who knows the name
+            row["held"] = ",".join(why) or None
+        self.store.add_request(row)
         kind = fingerprint.client_kind(ua_class)
         client: Dict[str, Any] = {"first_party": False}
         if ua_family not in ("none", "unknown"):
@@ -374,13 +434,15 @@ class App:
             "ja3": tls.get("ja3_hash"), "ja4": tls.get("ja4"), "tls": tls.get("tls_version"),
             "sni": "present" if tls.get("sni") else ("absent" if tls else None),
             "canary": canary, "instance": self.cfg.instance_id,
-            "operator": "1" if operator else None,
+            "operator": "1" if kind_of == OPERATOR else None,
+            "selftest": "1" if kind_of == SELF_TEST else None,
+            "session": row["session_id"], "rules": " ".join(f["id"] for f in found) or None,
         }
         rec = cygne_access.record(
             target=self.cfg.target, env=self.cfg.env, method=method, route=route, status=status,
-            source_ip=h.client_address[0], account=self.cfg.account_id, region=self.cfg.region,
+            source_ip=src_ip, account=self.cfg.account_id, region=self.cfg.region,
             path=path or None, query=query or None, user_agent=ua, latency_ms=latency,
-            response_bytes=h.resp_bytes, user=ctx.get("user") or ctx.get("attempted_user"),
+            response_bytes=h.resp_bytes, user=ctx.get("user") or attempted,
             auth=auth, actor=ctx.get("actor"), client=client, dst=DST.get(route), tags=tags,
             event_time=h.ts)
         self.batcher.add(rec)
@@ -405,7 +467,9 @@ class App:
                 # blocks after the rows: a block is committed with its rows,
                 # so every restored row seen here is in a block seen here.
                 skip = restore.restored_id_ranges(self.store, table)
-                rows = [r for r in rows if not any(lo < int(r["id"]) <= hi for lo, hi in skip)]
+                # A row that still shows a test password never leaves the host.
+                rows = [r for r in rows if not any(lo < int(r["id"]) <= hi for lo, hi in skip)
+                        and checks.PRIVATE not in (r.get("held") or "")]
                 if not rows:
                     last = top
                     self.store.set_meta("exported_" + table, str(last))
@@ -413,7 +477,7 @@ class App:
                 now = time.time()
                 t = dt.datetime.fromtimestamp(now, dt.timezone.utc)
                 key = (f"captures/{self.cfg.instance_id}/{t:%Y/%m/%d}/"
-                       f"{table}_{t:%Y%m%dT%H%M%S}Z_{secrets.token_hex(4)}.jsonl.gz")
+                       f"{table}_{t:%Y%m%dT%H%M%S}Z_{secrets.token_hex(4)}{restore.MASKED_SUFFIX}")
                 body = gzip.compress(("\n".join(export_lines(rows, table)) + "\n").encode("utf-8"))
                 self.bucket.put(key, body)
                 last = top
@@ -481,11 +545,19 @@ class App:
         try:
             n = restore.restore_history(
                 self.store, self.bucket, min(self.cfg.max_db_age_days * 86400, restore.MAX_AGE_S),
-                min(self.cfg.max_db_rows, restore.MAX_ROWS), time.time())
+                min(self.cfg.max_db_rows, restore.MAX_ROWS), time.time(), self.masker)
             if n:
                 print(f"restored {n} rows of history", file=sys.stderr)
         except Exception as exc:  # noqa: BLE001 - run without history
             self._log_error("restore", exc)
+
+    def _first_checks(self) -> None:
+        for fn in (self.selfcheck.ports, self.selfcheck.egress, self.selfcheck.sync, self.selfcheck.clock,
+                   self.selfcheck.write_status):
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001
+                self._log_error("check " + fn.__name__, exc)
 
     def start(self) -> None:
         # Decided before the listeners add live rows: restore only into an
@@ -503,6 +575,13 @@ class App:
         self.add_job("geo", 60.0, self._geo_job)
         self.add_job("intel_pending", INTEL_SLOW_S, self._intel_pending_job)
         self.add_job("intel_sync", INTEL_TICK_S, self._intel_sync_job)
+        if self.cfg.selftest_enabled:
+            self.add_job("selftest", 60.0, self.selfcheck.sync)
+            self.add_job("clock", selfcheck.HOUR_S, self.selfcheck.clock)
+            self.add_job("ports", selfcheck.HOUR_S, self.selfcheck.ports)
+            self.add_job("egress", selfcheck.DAY_S, self.selfcheck.egress)
+            self.add_job("status", self.cfg.export_interval, self.selfcheck.write_status)
+            threading.Thread(target=self._first_checks, name="first-checks", daemon=True).start()
         self.start_jobs()
         if want_restore:  # in the background: the honeypot answers meanwhile
             self.restore_thread = threading.Thread(target=self._restore_job, name="restore", daemon=True)

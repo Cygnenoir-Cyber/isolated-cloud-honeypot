@@ -38,3 +38,12 @@ def test_docs_mention_costs_and_attribution():
     assert "always-free" in costs and "lambda" in costs
     assert "IP geolocation by DB-IP" in read("docs/lookups.md")
     assert "db-ip.com" in read("docs/lookups.md")
+
+
+def test_readers_are_told_about_reporting_and_real_costs():
+    for rel in ("README.md", "docs/reporting.md"):
+        text = " ".join(read(rel).replace(">", " ").split()).lower()
+        assert "reporting is off" in text and "require" in text, rel
+    costs = read("docs/costs.md")
+    assert "8.47" in costs and "t4g.micro" in costs and "750 hours" not in costs
+    assert "free tier" not in read("README.md").split("## Costs")[0]

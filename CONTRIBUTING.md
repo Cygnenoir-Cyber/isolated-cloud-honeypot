@@ -45,11 +45,19 @@ The tests enforce most of these, so run `pytest` before you push.
 * **Egress stays S3 only.** The instance reaches nothing but its own bucket
   through the S3 gateway endpoint. Do not add calls to other services or the
   internet.
-* **Free services only.** Changes must not add AWS services or third party
-  APIs that cost money.
+* **No new running costs.** Changes must not add AWS services or third party
+  APIs that cost money beyond the instance itself.
 * **No real secrets.** Never commit a real key, password, token or AWS
-  account ID. Fake secrets on the decoy are obvious canaries
-  (`CANARY-<id>-<LABEL>-NOT-A-SECRET`).
+  account ID. Secrets the decoy plants are generated on the instance. They
+  must not copy a real provider's format, and must not share a prefix or any
+  other mark that would let someone recognise them.
+* **No fixed text on the decoy.** Anything a visitor can see comes from
+  `honeypot/persona.py`, so two installs share no page and no long string.
+  `tests/test_persona.py` compares installs.
+* **Captured credentials are masked before they are stored.** A new field that
+  holds visitor input goes through `honeypot/masking.py` first.
+* **Detection rules are versioned.** Raise a rule's version, and the version of
+  the set, when you change it.
 * **No em or en dashes** in code, UI text or documentation.
 * **Operator tooling is Python.** The only shell script is
   `deploy/install.sh`, which runs on the instance.

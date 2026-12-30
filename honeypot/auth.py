@@ -36,8 +36,6 @@ LOCK_S = 60 * 60
 SESSION_IDLE_S = 30 * 60
 SESSION_ABSOLUTE_S = 8 * 60 * 60
 
-PRE_COOKIE = "__Host-pre"
-SESSION_COOKIE = "__Host-sid"
 
 _HASH_PARAMS_RE = re.compile(r"^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$")
 

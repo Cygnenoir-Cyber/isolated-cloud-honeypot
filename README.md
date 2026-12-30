@@ -1,6 +1,6 @@
 # Isolated cloud honeypot
 
-A small, self-contained web honeypot for AWS. One free-tier EC2 instance, in
+A small, self-contained web honeypot for AWS. One small EC2 instance, in
 its own VPC, on a raw public IPv4 address (port 80 and a self-signed 443),
 that serves a fictional product site and a decoy API, records every request
 in SQLite with client fingerprints, and writes one
@@ -18,18 +18,23 @@ Everything deploys from this repository with your own AWS credentials. There
 is no SSH, no Session Manager and no dependency on any other platform.
 
 > Running a honeypot invites attacks on purpose. Use a dedicated AWS account
-> or at least a dedicated region, put nothing real on it, and check that
-> your provider's and your organisation's rules allow it.
+> of its own, put nothing real on it, and check that your provider's and your
+> organisation's rules allow it.
+
+> **Reporting is off.** This version shares nothing with anyone. Later
+> versions will require reporting to a shared intelligence platform, which
+> does not accept reports yet. `--reporting dry-run` shows what would be
+> sent. See [Checks and reporting](docs/reporting.md).
 
 ## What you get
 
 | Piece | What it does |
 |---|---|
-| Public UI | Landing page and API docs of a fictional product (`SiteName`), plus `/login`. |
-| Decoy API | `/api/v1/*`, `/graphql`, `/openapi.json`, `/llms.txt`, `/robots.txt`, `/.env`, `/.git/config`, `/config.json`, `/admin` (Basic auth). Fake secrets are canary strings `CANARY-<id>-...-NOT-A-SECRET`; a later request that carries one is tagged `canary=replayed`. |
-| Operator login | `/login` over HTTPS. A random username and a 120 character password, argon2id (64 MiB, t=3), CSRF, per-IP and per-account lockout, one hash check at a time, IP-bound sessions. The page claims "8 to 16 characters" as bait. |
-| Operator console | `/console` (HTTPS, signed in): request counts, top IPs, routes, paths, client classes, JA4 fingerprints, the latest 100 requests. Read-only, everything HTML-escaped, no JavaScript. |
-| SQLite capture | Every request: source IP and port, method, path, query, all headers in order, body size, SHA-256 and the first 2 KiB of the body (never for `/login`), status, latency, JA3, JA4, SNI, ALPN, TLS version, user-agent class. Non-HTTP and failed TLS connections in a second table. |
+| Public UI | Landing page and API docs of a fictional product, plus `/login`. Name, texts, layout, colours, error pages and certificate are made up on each install, so installs do not look alike. |
+| Decoy API | `/api/v1/*`, `/graphql`, `/openapi.json`, `/llms.txt`, `/robots.txt`, `/.env`, `/.git/config`, `/config.json`, `/admin` (Basic auth). It hands out made-up secrets that work nowhere and follow no real provider's format; a later request that carries one is tagged `canary=replayed`. |
+| Operator login | `/login` over HTTPS. A random username and a 120 character password, argon2id (64 MiB, t=3), CSRF, per-IP and per-account lockout, one hash check at a time, IP-bound sessions. The page claims a short maximum length as bait. |
+| Operator console | `/console` (HTTPS, signed in): request counts, top IPs, attack attempts with CVE and ATT&CK numbers, client classes, JA4 fingerprints, checks and held records. Everything HTML-escaped. |
+| SQLite capture | Every request: source IP and port, method, path, query, all headers in order, body size, SHA-256 and the first 2 KiB of the body (never for `/login`), with passwords, tokens and session values masked before anything is written, status, latency, JA3, JA4, SNI, ALPN, TLS version, user-agent class. Non-HTTP and failed TLS connections in a second table. |
 | Access logs | `cygne.access/1` gzip files under `cygne-app-logs/AWSLogs/<account>/CloudTrail/<region>/...`, one per minute at most. |
 | Capture export | Every 5 minutes, new SQLite rows as gzip JSON Lines under `captures/<instance-id>/`, so nothing is lost when the instance is replaced. |
 | Flow logs | All traffic, plain text, 600 s aggregation, no Hive or per-hour partitions, 24 fields (see the template). |
@@ -130,15 +135,18 @@ current value (or the default on the first run).
 | `--central-region` | `CentralBucketRegion` | | Region of that bucket and its trail. |
 | `--central-account` | `CentralAccountId` | | 12-digit account of that trail. |
 | `--central-kms-key` | `CentralKmsKeyArn` | | The bucket's default KMS key, if it uses SSE-KMS. |
-| `--instance-type` | `InstanceType` | `t3.micro` | `t2.micro`, `t3.micro`, `t3.small`, `t4g.micro`, `t4g.small` (t4g switches to the arm64 AMI). |
-| `--site-name` | `SiteName` | `Acme Data Exchange` | Fictional product name on the UI. |
+| `--instance-type` | `InstanceType` | `t4g.micro` | `t2.micro`, `t3.micro`, `t3.small`, `t4g.micro`, `t4g.small` (t4g switches to the arm64 AMI). |
+| `--site-name` | `SiteName` | made up | Fictional product name on the UI. |
 | `--target` | `AppTarget` | `honeypot` | `target` of every access log record. |
 | `--env` | `AppEnv` | `prod` | `env` of every access log record. |
 | `--bucket-prefix` | `BucketNamePrefix` | `honeypot-logs` | Bucket name is `<prefix>-<account>-<region>`. |
 | `--retention-days` | `LogRetentionDays` | `90` | Expiry for flow logs, access logs and captures. |
 | `--log-readers` | `LogReaderPrincipalArns` | | Principals (for example a SIEM's reader role) allowed to read the regional logs. |
+| `--reporting` | `Reporting` | `off` | `off` or `dry-run`. `on` is not available yet. See [Checks and reporting](docs/reporting.md). |
+| `--no-selftest` | `SelfTestCodeKey` | self-test on | Do not create the hourly self-test function. |
+| `--old-captures` | | `mask` | Capture files from before credentials were masked: `mask` rewrites them, `delete` removes them. |
 | | `S3PrefixListId` | looked up | The region's S3 managed prefix list, used for the egress rule. |
-| | `VpcCidr`, `SubnetCidr`, `AzIndex` | `10.42.0.0/24`, `10.42.0.0/25`, `0` | Network layout. |
+| | `VpcCidr`, `SubnetCidr`, `AzIndex` | random `10.x.y.0/24`, `0` | Network layout, chosen on the first run. |
 
 ### Switching central logging on
 
@@ -197,7 +205,9 @@ Where the data is:
 s3://honeypot-logs-<account>-<region>/
   AWSLogs/<account>/vpcflowlogs/<region>/YYYY/MM/DD/...   VPC flow logs
   cygne-app-logs/AWSLogs/<account>/CloudTrail/<region>/... access logs
-  captures/<instance-id>/YYYY/MM/DD/*.jsonl.gz             full SQLite rows
+  captures/<instance-id>/YYYY/MM/DD/*.m1.jsonl.gz          full SQLite rows, masked
+  status/, selftest/                                       self-test state
+  reports/preview/                                         only with --reporting dry-run
   releases/, operator/                                     bundles, credentials
 ```
 
@@ -206,14 +216,10 @@ To read the instance's boot log without shell access, use the EC2 console's
 
 ## Costs
 
-Built to stay inside the AWS free tier for a new account: one t3.micro or
-t2.micro (750 hours a month), 8 GB gp3, the public IPv4 address (750 hours
-a month in the free tier, then about USD 3.60 a month), S3 storage and
-requests, the gateway endpoint (free), flow logs to S3 (log delivery
-charges apply beyond the free tier), and, with central on, a Lambda function
-well within the free invocations. CPU credits are set to `standard` so a
-busy instance slows down instead of billing extra. Check current pricing for
-your region.
+About USD 8.50 a month for one sensor: a `t4g.micro`, a public IPv4 address
+and an 8 GB volume. AWS no longer has a 12-month free tier; new accounts get
+credits instead. CPU credits are set to `standard`, so a busy instance slows
+down instead of billing extra. The breakdown is in [docs/costs.md](docs/costs.md).
 
 ## Run it locally
 
@@ -244,7 +250,8 @@ login form sanitisation (lengths, charsets, duplicates, content types),
 argon2id parameters, per-IP and per-account lockout, CSRF, sessions; an
 end-to-end run on real HTTP and TLS listeners (no input reflected, security
 headers, HTTPS-only login, the password never stored, console escaping,
-canary replay, malformed and proxy requests, plain HTTP on 443 and TLS on 80,
+masking of every captured password, two installs compared for shared strings,
+canary replay, the self-test and report functions, malformed and proxy requests, plain HTTP on 443 and TLS on 80,
 capture export); the deploy and destroy scripts against a fake AWS CLI
 (call order, `--profile` on every call); the template's security properties and `cfn-lint`; the
 central forwarder's validation; Python 3.9 syntax; no dashes, account ids or
@@ -256,12 +263,12 @@ keys in the repository.
   list, and the S3 endpoint policy allows only this stack's bucket. Amazon
   DNS, the instance metadata service and Amazon Time Sync are link-local and
   not filtered by security groups.
-* The instance role can write three prefixes and read two exact keys of its
+* The instance role can write a few prefixes and read a few exact keys of its
   own bucket, only through the VPC endpoint.
 * The app runs as an unprivileged user with `CAP_NET_BIND_SERVICE` only and
   a strict systemd sandbox.
-* The operator credential, the TLS key and the canary id are made per
-  deployment and never stored in this repository or in user data.
+* The operator credential, the TLS key, the masking key and everything a visitor
+  sees are made per deployment and never stored in this repository or in user data.
 * The template leaves the VPC's default security group as AWS creates it
   (unused; CloudFormation cannot edit it without a custom resource).
 
