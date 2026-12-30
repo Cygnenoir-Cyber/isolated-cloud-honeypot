@@ -10,7 +10,7 @@ import gzip
 import inspect
 import json
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 KEY_RE = re.compile(r"^[A-Za-z0-9]{40,128}$")
 CONFIG_KEY = "intel/config/abuseipdb.json"
@@ -40,7 +40,7 @@ def write_pending(store, bucket, instance_id: str, now: float) -> Optional[str]:
     if not rows:
         return None
     ips = {ip: int(n) for ip, n in list(rows)[:MAX_PENDING]}
-    key = "intel/pending/%s/%d.json" % (instance_id, int(now))
+    key = f"intel/pending/{instance_id}/{int(now)}.json"
     bucket.put(key, json.dumps({"ips": ips}).encode("utf-8"), "application/json")
     return key
 
@@ -61,7 +61,7 @@ def _get_missing_ok(bucket, key: str, etag: Optional[str]):
     return bucket.get(key, etag)
 
 
-def sync_results(store, bucket, state: Dict[str, str]) -> int:
+def sync_results(store, bucket, state: dict[str, str]) -> int:
     count = 0
     got = _get_missing_ok(bucket, STATUS_KEY, state.get("status"))
     if got is not None:
@@ -91,7 +91,7 @@ def sync_results(store, bucket, state: Dict[str, str]) -> int:
     return count
 
 
-def status(store) -> Dict[str, Any]:
+def status(store) -> dict[str, Any]:
     raw = store.get_meta(META_STATUS)
     base = {"state": "not_configured", "checks_today": 0, "budget": 0, "last_run": 0.0,
             "last_error": "", "key_saved_at": 0.0, "key_last4": ""}

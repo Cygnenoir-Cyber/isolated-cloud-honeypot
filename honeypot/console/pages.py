@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import datetime as dt
 import html
-import ipaddress
 import re
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 from urllib.parse import quote, urlencode
 
 from .. import rules as rules_mod
@@ -27,22 +27,36 @@ DOCS_URL = "https://cygnenoir-cyber.github.io/isolated-cloud-honeypot/"
 COMPANY_URL = "https://cygnenoircyber.com"
 DBIP_URL = "https://db-ip.com"
 
-NAV: List[Tuple[str, str]] = [
+NAV: list[tuple[str, str]] = [
     ("/console", "Overview"), ("/console/feed", "Live feed"), ("/console/map", "World map"),
     ("/console/ips", "IP intelligence"), ("/console/canaries", "Canaries"),
     ("/console/logins", "Login attempts"),
 ]
-NAV_ADMIN: List[Tuple[str, str]] = [
+NAV_ADMIN: list[tuple[str, str]] = [
     ("/console/integrations", "Integrations"), ("/console/settings", "Settings"),
 ]
 RANGE_KEYS = ("1h", "24h", "7d", "30d")
-CLASS_LABELS: Dict[str, str] = {
-    "scanner": "Scanner", "script": "Script", "automation": "Browser automation", "ai_crawler": "AI crawler", "ai_agent": "AI agent",
-    "crawler": "Crawler", "browser": "Browser", "unknown": "Unknown", "none": "No user agent",
+CLASS_LABELS: dict[str, str] = {
+    "scanner": "Scanner",
+    "script": "Script",
+    "automation": "Browser automation",
+    "ai_crawler": "AI crawler",
+    "ai_agent": "AI agent",
+    "crawler": "Crawler",
+    "browser": "Browser",
+    "unknown": "Unknown",
+    "none": "No user agent",
 }
-MIX_LABELS: Dict[str, str] = {
-    "scanner": "Scanners", "script": "Scripts", "automation": "Browser automation", "ai_crawler": "AI crawlers", "ai_agent": "AI agents",
-    "crawler": "Crawlers", "browser": "Browsers", "unknown": "Unknown", "none": "No user agent",
+MIX_LABELS: dict[str, str] = {
+    "scanner": "Scanners",
+    "script": "Scripts",
+    "automation": "Browser automation",
+    "ai_crawler": "AI crawlers",
+    "ai_agent": "AI agents",
+    "crawler": "Crawlers",
+    "browser": "Browsers",
+    "unknown": "Unknown",
+    "none": "No user agent",
 }
 BAND_LABELS = {"high": "75 to 100", "medium": "25 to 74", "low": "under 25", "unknown": "not checked"}
 CC_RE = re.compile(r"^[A-Z]{2}$")
@@ -126,9 +140,9 @@ def pick(d: Any, *names: str) -> Any:
     return None
 
 
-def pairs(seq: Any) -> List[Tuple[Any, int]]:
+def pairs(seq: Any) -> list[tuple[Any, int]]:
     """Normalise [(value, count)], [[value, count]] or [{...}] to (value, count) tuples."""
-    out: List[Tuple[Any, int]] = []
+    out: list[tuple[Any, int]] = []
     if isinstance(seq, dict):
         seq = list(seq.items())
     for item in seq or []:
@@ -186,13 +200,13 @@ def clip(text: Any, n: int) -> str:
     return s if len(s) <= n else s[:n - 3] + "..."
 
 
-def request_text(r: Dict[str, Any]) -> str:
+def request_text(r: dict[str, Any]) -> str:
     path = pick(r, "path") or ""
     query = pick(r, "query")
     return str(path) + ("?" + str(query) if query else "")
 
 
-def network_text(d: Dict[str, Any]) -> str:
+def network_text(d: dict[str, Any]) -> str:
     asn = pick(d, "asn")
     org = pick(d, "as_org", "isp", "org")
     if asn and org:
@@ -202,7 +216,7 @@ def network_text(d: Dict[str, Any]) -> str:
     return str(org or "")
 
 
-def place_text(d: Dict[str, Any]) -> str:
+def place_text(d: dict[str, Any]) -> str:
     city = pick(d, "city")
     country = pick(d, "country_name", "country")
     return ", ".join(str(x) for x in (city, country) if x)
@@ -235,7 +249,7 @@ def hbar(value: int, top: int) -> str:
             f"<rect class=\"bar-fill\" width=\"{width}\" height=\"6\" rx=\"3\"/></svg>")
 
 
-def mixbar(parts: List[Tuple[str, int]]) -> str:
+def mixbar(parts: list[tuple[str, int]]) -> str:
     total = sum(n for _, n in parts) or 1
     x = 0.0
     rects = []
@@ -291,7 +305,7 @@ def _version() -> str:
 def _rail(ctx: PageCtx, active: str) -> str:
     on = " class=\"on\" aria-current=\"page\""
 
-    def links(items: List[Tuple[str, str]]) -> str:
+    def links(items: list[tuple[str, str]]) -> str:
         return "".join(f"<a href=\"{href}\"{on if href == active else ''}>{label}</a>"
                        for href, label in items)
     cfg = ctx.cfg
@@ -359,7 +373,7 @@ def layout(ctx: PageCtx, active: str, title: str, content: str, ranged: bool = F
         "</head><body><div class=\"shell\">"
         f"{_rail(ctx, active)}<main class=\"main\">{_topbar(ctx, title, ranged, live)}"
         f"{content}{_footer()}</main></div></body></html>"
-    ).encode("utf-8")
+    ).encode()
 
 
 def panel(title: str, body: str, extra: str = "", cls: str = "") -> str:
@@ -379,7 +393,7 @@ FEED_HEAD = ("<thead><tr><th>Time</th><th>Source</th><th>Request</th><th>Client<
              "<th>AbuseIPDB</th><th>Status</th></tr></thead>")
 
 
-def feed_row(r: Dict[str, Any], now: float) -> str:
+def feed_row(r: dict[str, Any], now: float) -> str:
     ip = pick(r, "ip", "src_ip") or ""
     req = request_text(r)
     org = network_text(r)
@@ -396,7 +410,7 @@ def feed_row(r: Dict[str, Any], now: float) -> str:
         f"{status_html(pick(r, 'status'))}</tr>")
 
 
-def feed_table(rows: List[Dict[str, Any]], now: float, query: str, limit: int,
+def feed_table(rows: list[dict[str, Any]], now: float, query: str, limit: int,
                live: bool = True) -> str:
     after = max([to_int(pick(r, "id")) for r in rows] or [0])
     body = "".join(feed_row(r, now) for r in rows)
@@ -407,7 +421,7 @@ def feed_table(rows: List[Dict[str, Any]], now: float, query: str, limit: int,
             f"<tbody>{body}</tbody></table></div>{note}")
 
 
-def ip_panel(profile: Optional[Dict[str, Any]], ip: str, now: float) -> str:
+def ip_panel(profile: dict[str, Any] | None, ip: str, now: float) -> str:
     """The side panel; console.js rebuilds the same structure on row click."""
     if not ip:
         return ("<aside class=\"panel drawer\" id=\"ip-panel\"><div class=\"ph\"><h2>IP profile</h2></div>"
@@ -444,7 +458,7 @@ def _first_value(v: Any) -> str:
     return "" if v is None else str(v)
 
 
-def _seen_text(p: Dict[str, Any], now: float) -> str:
+def _seen_text(p: dict[str, Any], now: float) -> str:
     count = pick(p, "request_count", "count", "total")
     if count is None and isinstance(p.get("requests"), int):
         count = p.get("requests")
@@ -460,7 +474,7 @@ def _seen_text(p: Dict[str, Any], now: float) -> str:
     return ", ".join(parts)
 
 
-def _q(store: Any, sql: str, args: Tuple[Any, ...] = ()) -> List[Dict[str, Any]]:
+def _q(store: Any, sql: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     return [dict(r) for r in store.query(sql, args)]
 
 
@@ -472,7 +486,7 @@ LOGIN_SQL = ("((r.route IN ('/login', '/api/v1/auth/login', '/admin') AND r.meth
              " OR (r.attempted_user IS NOT NULL AND r.attempted_user != ''))")
 
 
-def map_block(ctx: PageCtx, points: List[Dict[str, Any]]) -> str:
+def map_block(ctx: PageCtx, points: list[dict[str, Any]]) -> str:
     from . import worldmap
     svg = worldmap.render(points, ctx.cfg.region)
     legend = ("<div class=\"legend\">"
@@ -490,7 +504,7 @@ def map_block(ctx: PageCtx, points: List[Dict[str, Any]]) -> str:
                  "map-panel")
 
 
-def top_countries_block(summary: Dict[str, Any], range_key: str, limit: int = 8) -> str:
+def top_countries_block(summary: dict[str, Any], range_key: str, limit: int = 8) -> str:
     items = []
     for item in (summary.get("top_countries") or [])[:limit]:
         if isinstance(item, dict):
@@ -510,9 +524,9 @@ def top_countries_block(summary: Dict[str, Any], range_key: str, limit: int = 8)
     return f"<ul class=\"top\">{''.join(lis)}</ul>"
 
 
-def client_mix_block(summary: Dict[str, Any]) -> str:
+def client_mix_block(summary: dict[str, Any]) -> str:
     mix = [(c if c in MIX_LABELS else "unknown", n) for c, n in pairs(summary.get("client_mix"))]
-    merged: Dict[str, int] = {}
+    merged: dict[str, int] = {}
     for c, n in mix:
         merged[c] = merged.get(c, 0) + n
     parts = sorted(merged.items(), key=lambda x: -x[1])
@@ -525,7 +539,7 @@ def client_mix_block(summary: Dict[str, Any]) -> str:
     return f"{mixbar(parts)}<div class=\"mixl small\">{legend}</div>"
 
 
-def _summary(ctx: PageCtx) -> Dict[str, Any]:
+def _summary(ctx: PageCtx) -> dict[str, Any]:
     from . import queries
     return queries.summary(ctx.store, ctx.since, ctx.now) or {}
 
@@ -550,7 +564,7 @@ def _change(cur: int, prev: int, range_key: str) -> str:
     return f"<div class=\"sub {cls}\">{sign}{pct}% vs previous {e(range_key)}</div>"
 
 
-def stat_cards(ctx: PageCtx, s: Dict[str, Any], prev: Dict[str, Any]) -> str:
+def stat_cards(ctx: PageCtx, s: dict[str, Any], prev: dict[str, Any]) -> str:
     series = s.get("series") if isinstance(s.get("series"), dict) else {}
     subs = {
         "requests": _change(to_int(s.get("requests")), to_int(prev.get("requests")), ctx.range_key),
@@ -617,10 +631,10 @@ def overview(ctx: PageCtx) -> bytes:
 def _filter_form(params: Any) -> str:
     f = getattr(params, "filters", {}) or {}
 
-    def select(name: str, label: str, options: List[Tuple[str, str]]) -> str:
+    def select(name: str, label: str, options: list[tuple[str, str]]) -> str:
         opts = "".join(
             f"<option value=\"{e(v)}\"{' selected' if f.get(name, '') == v else ''}>{e(t)}</option>"
-            for v, t in [("", "Any")] + options)
+            for v, t in [("", "Any"), *options])
         return f"<label>{label}<select name=\"{name}\">{opts}</select></label>"
 
     def text(name: str, label: str, size: int, pattern: str, hint: str) -> str:
@@ -629,7 +643,7 @@ def _filter_form(params: Any) -> str:
 
     return (
         "<form class=\"filters\" method=\"get\" action=\"/console/feed\">"
-        + select("class", "Client", [(k, v) for k, v in CLASS_LABELS.items()])
+        + select("class", "Client", list(CLASS_LABELS.items()))
         + text("status", "Status", 3, "[0-9]{3}", "404")
         + text("method", "Method", 7, "[A-Z]{3,7}", "GET")
         + select("band", "AbuseIPDB", [("high", "High, 75 to 100"), ("medium", "Medium, 25 to 74"),
@@ -690,12 +704,12 @@ def map_page(ctx: PageCtx) -> bytes:
 def ips(ctx: PageCtx) -> bytes:
     q = getattr(ctx.params, "q", "")
     where = "r.operator = 0 AND r.ts >= ?"
-    args: List[Any] = [ctx.since]
+    args: list[Any] = [ctx.since]
     if q:
         where += f" AND {SRC} LIKE ?"
         args.append("%" + q + "%")  # q is hex digits, dots and colons only
     found = _q(ctx.store,
-               f"SELECT {SRC} AS ip, COUNT(*) AS n, MIN(r.ts) AS first_seen, MAX(r.ts) AS last_seen, "
+               f"SELECT {SRC} AS ip, COUNT(*) AS n, MIN(r.ts) AS first_seen, MAX(r.ts) AS last_seen, "  # nosec B608 - fixed names, values are bound
                "MAX(g.country_code) AS country_code, MAX(g.country_name) AS country_name, "
                "MAX(g.city) AS city, MAX(g.asn) AS asn, MAX(g.as_org) AS as_org, "
                f"MAX(i.score) AS score, MAX(i.isp) AS isp FROM requests r {JOINS} "
@@ -719,7 +733,7 @@ def ips(ctx: PageCtx) -> bytes:
                   ranged=True)
 
 
-def _kv_list(items: List[Tuple[Any, int]], mono: bool = True, limit: int = 15) -> str:
+def _kv_list(items: list[tuple[Any, int]], mono: bool = True, limit: int = 15) -> str:
     if not items:
         return empty("Nothing recorded.")
     cls = " class=\"mono\"" if mono else ""
@@ -770,7 +784,7 @@ def ip_profile(ctx: PageCtx, ip: str) -> bytes:
         series = series.get("requests") or next(iter(series.values()), [])
     timeline = (sparkline(series, "primary", "ip") if isinstance(series, (list, tuple)) and series
                 else empty("No timeline."))
-    fps: List[Tuple[Any, int]] = []
+    fps: list[tuple[Any, int]] = []
     for key, tag in (("ja4", "JA4"), ("ja4s", "JA4"), ("ja3", "JA3"), ("ja3_hash", "JA3"),
                      ("ja3s", "JA3"), ("fingerprints", "")):
         v = p.get(key)
@@ -798,7 +812,7 @@ def ip_profile(ctx: PageCtx, ip: str) -> bytes:
     return layout(ctx, "/console/ips", "IP profile", content)
 
 
-def _coords(p: Dict[str, Any]) -> str:
+def _coords(p: dict[str, Any]) -> str:
     lat, lon = pick(p, "lat", "latitude"), pick(p, "lon", "longitude")
     try:
         return f"{float(lat):.1f}, {float(lon):.1f}"
@@ -808,7 +822,7 @@ def _coords(p: Dict[str, Any]) -> str:
 
 def canaries(ctx: PageCtx) -> bytes:
     found = _q(ctx.store,
-               "SELECT r.id, r.ts, r.src_ip, r.method, r.path, r.canary_label, "
+               "SELECT r.id, r.ts, r.src_ip, r.method, r.path, r.canary_label, "  # nosec B608 - fixed names, values are bound
                "r.ua_class, r.status, g.country_code AS country_code, g.city AS city, "
                "g.country_name AS country_name, g.asn AS asn, g.as_org AS as_org, i.score AS score "
                f"FROM requests r {JOINS} "
@@ -846,12 +860,12 @@ def logins(ctx: PageCtx) -> bytes:
     not_op = ("CASE WHEN src_ip LIKE '::ffff:%.%' THEN substr(src_ip, 8) ELSE src_ip END "
               "NOT IN " + _OPERATOR_IPS)
     users = _q(ctx.store,
-               "SELECT attempted_user AS u, COUNT(*) AS n, COUNT(DISTINCT src_ip) AS ips "
+               "SELECT attempted_user AS u, COUNT(*) AS n, COUNT(DISTINCT src_ip) AS ips "  # nosec B608 - fixed names, values are bound
                "FROM requests WHERE operator = 0 AND " + not_op + " AND attempted_user IS NOT NULL "
                "AND attempted_user != '' AND auth != 'ok' AND ts >= ? "
                "GROUP BY attempted_user ORDER BY n DESC LIMIT 50", (ctx.since,))
     recent = _q(ctx.store,
-                f"SELECT r.ts, {SRC} AS src_ip, r.method, r.route, r.attempted_user, r.status, "
+                f"SELECT r.ts, {SRC} AS src_ip, r.method, r.route, r.attempted_user, r.status, "  # nosec B608 - fixed names, values are bound
                 f"r.auth, r.ua_class FROM requests r WHERE r.operator = 0 AND {LOGIN_SQL} "
                 "AND " + not_op + " AND r.ts >= ? ORDER BY r.id DESC LIMIT 100", (ctx.since,))
     locks = _q(ctx.store, "SELECT scope, subject, until FROM lockouts WHERE until > ? "
@@ -895,7 +909,7 @@ def logins(ctx: PageCtx) -> bytes:
     return layout(ctx, "/console/logins", "Login attempts", content, ranged=True)
 
 
-def _status_rows(status: Dict[str, Any]) -> List[Tuple[str, str]]:
+def _status_rows(status: dict[str, Any]) -> list[tuple[str, str]]:
     """Display rows from intel.status(); never anything that could be the key."""
     names = {"state": "State", "set_on": "Key set on", "ends_in": "Key ends in", "last4": "Key ends in",
              "checks_today": "Checks today", "used_today": "Checks today", "budget": "Daily budget",
@@ -992,14 +1006,20 @@ def settings(ctx: PageCtx) -> bytes:
     cfg = ctx.cfg
     g = lambda name, default="": getattr(cfg, name, default)  # noqa: E731
     rows = [
-        ("Target", g("target")), ("Environment", g("env")), ("Site name", ctx.app.persona.site if hasattr(ctx.app, "persona") else g("site_name")),
-        ("Region", g("region")), ("Instance", g("instance_id")), ("Release", _version()),
+        ("Target", g("target")),
+        ("Environment", g("env")),
+        ("Site name", ctx.app.persona.site if hasattr(ctx.app, "persona") else g("site_name")),
+        ("Region", g("region")),
+        ("Instance", g("instance_id")),
+        ("Release", _version()),
         ("Log destination", g("log_destination")),
         ("Central account", g("central_account_id") if g("log_destination") in ("central", "both") else ""),
         ("Central region", g("central_region") if g("log_destination") in ("central", "both") else ""),
         ("Capture bucket", g("regional_bucket")),
-        ("Retention", f"{num(g('max_db_age_days', 0))} days or {num(g('max_db_rows', 0))} rows, "
-                      "whichever comes first"),
+        (
+            "Retention",
+            (f"{num(g('max_db_age_days', 0))} days or {num(g('max_db_rows', 0))} rows, whichever comes first"),
+        ),
         ("Export interval", f"{num(g('export_interval', 0))} s"),
         ("Location database", "installed" if g("geo_city_db") else "not installed"),
         ("Network database", "installed" if g("geo_asn_db") else "not installed"),

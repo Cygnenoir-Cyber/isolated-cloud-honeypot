@@ -12,7 +12,8 @@ import hashlib
 import ipaddress
 import re
 import struct
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 
 def is_grease(v: int) -> bool:
@@ -22,17 +23,17 @@ def is_grease(v: int) -> bool:
 class ClientHello:
     def __init__(self) -> None:
         self.legacy_version = 0
-        self.ciphers: List[int] = []
-        self.extensions: List[int] = []
-        self.groups: List[int] = []
-        self.point_formats: List[int] = []
-        self.sig_algs: List[int] = []
-        self.versions: List[int] = []
-        self.alpn: List[bytes] = []
-        self.sni: Optional[str] = None
+        self.ciphers: list[int] = []
+        self.extensions: list[int] = []
+        self.groups: list[int] = []
+        self.point_formats: list[int] = []
+        self.sig_algs: list[int] = []
+        self.versions: list[int] = []
+        self.alpn: list[bytes] = []
+        self.sni: str | None = None
 
 
-def tls_record_complete(data: bytes) -> Optional[int]:
+def tls_record_complete(data: bytes) -> int | None:
     """Bytes needed for the first TLS record, or None if not a handshake."""
     if len(data) < 1 or data[0] != 0x16:
         return None
@@ -41,7 +42,7 @@ def tls_record_complete(data: bytes) -> Optional[int]:
     return 5 + struct.unpack(">H", data[3:5])[0]
 
 
-def parse_client_hello(data: bytes) -> Optional[ClientHello]:
+def parse_client_hello(data: bytes) -> ClientHello | None:
     """Parse the ClientHello in the first TLS record. None when malformed."""
     try:
         if len(data) < 9 or data[0] != 0x16:
@@ -102,13 +103,13 @@ def parse_client_hello(data: bytes) -> Optional[ClientHello]:
         return None
 
 
-def ja3(ch: ClientHello) -> Tuple[str, str]:
+def ja3(ch: ClientHello) -> tuple[str, str]:
     """(JA3 string, md5 hex)."""
     def j(vals: Sequence[int]) -> str:
         return "-".join(str(v) for v in vals if not is_grease(v))
     s = ",".join([str(ch.legacy_version), j(ch.ciphers), j(ch.extensions),
                   j(ch.groups), j(ch.point_formats)])
-    return s, hashlib.md5(s.encode("ascii"), usedforsecurity=False).hexdigest()  # noqa: S324 - fingerprint, not security
+    return s, hashlib.md5(s.encode("ascii"), usedforsecurity=False).hexdigest()
 
 
 _JA4_VERSIONS = {0x0304: "13", 0x0303: "12", 0x0302: "11", 0x0301: "10", 0x0300: "s3"}
@@ -140,15 +141,15 @@ def ja4(ch: ClientHello) -> str:
     def h12(s: str) -> str:
         return hashlib.sha256(s.encode("ascii")).hexdigest()[:12]
 
-    b = h12(",".join(sorted("{:04x}".format(c) for c in ciphers))) if ciphers else "0" * 12
-    ext_part = ",".join(sorted("{:04x}".format(e) for e in exts if e not in (0x0000, 0x0010)))
+    b = h12(",".join(sorted(f"{c:04x}" for c in ciphers))) if ciphers else "0" * 12
+    ext_part = ",".join(sorted(f"{e:04x}" for e in exts if e not in (0x0000, 0x0010)))
     if ch.sig_algs:
-        ext_part += "_" + ",".join("{:04x}".format(s) for s in ch.sig_algs)
+        ext_part += "_" + ",".join(f"{s:04x}" for s in ch.sig_algs)
     c = h12(ext_part) if exts else "0" * 12
     return f"{a}_{b}_{c}"
 
 
-def tls_summary(data: bytes) -> Dict[str, Any]:
+def tls_summary(data: bytes) -> dict[str, Any]:
     """Fingerprint fields for a peeked ClientHello (empty dict if none)."""
     ch = parse_client_hello(data)
     if ch is None:
@@ -160,7 +161,7 @@ def tls_summary(data: bytes) -> Dict[str, Any]:
         "ja4": ja4(ch),
         "sni": (ch.sni or "")[:255] or None,
         "alpn": ",".join(a.decode("ascii", "replace") for a in ch.alpn)[:255] or None,
-        "tls_versions": ",".join("{:04x}".format(v) for v in ch.versions if not is_grease(v)) or None,
+        "tls_versions": ",".join(f"{v:04x}" for v in ch.versions if not is_grease(v)) or None,
     }
 
 
@@ -168,7 +169,7 @@ def tls_summary(data: bytes) -> Dict[str, Any]:
 # User agent classification: (pattern, family, class). First match wins.
 # ---------------------------------------------------------------------------
 
-_UA_RULES: List[Tuple[str, str, str]] = [
+_UA_RULES: list[tuple[str, str, str]] = [
     # AI crawlers and AI agents that fetch on a user's behalf
     (r"GPTBot", "gptbot", "ai_crawler"),
     (r"OAI-SearchBot", "oai-searchbot", "ai_crawler"),
@@ -250,7 +251,7 @@ _UA_RULES: List[Tuple[str, str, str]] = [
 _UA_COMPILED = [(re.compile(p), fam, cls) for p, fam, cls in _UA_RULES]
 
 
-def classify_user_agent(ua: Optional[str]) -> Tuple[str, str]:
+def classify_user_agent(ua: str | None) -> tuple[str, str]:
     """(class, family). Class is ai_crawler, ai_agent, scanner, crawler,
     script, automation, browser, none or unknown."""
     if not ua:
@@ -261,7 +262,7 @@ def classify_user_agent(ua: Optional[str]) -> Tuple[str, str]:
     return "unknown", "unknown"
 
 
-def client_kind(ua_class: str) -> Optional[str]:
+def client_kind(ua_class: str) -> str | None:
     """cygne client.kind for a UA class (None when unknown)."""
     if ua_class == "browser":
         return "browser"
@@ -275,7 +276,7 @@ def header_order_hash(names: Sequence[str]) -> str:
     return hashlib.sha256("\n".join(names).encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def host_kind(host: Optional[str]) -> str:
+def host_kind(host: str | None) -> str:
     """none, ip or name for the Host header."""
     if not host:
         return "none"

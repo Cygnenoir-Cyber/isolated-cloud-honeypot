@@ -73,7 +73,7 @@ def test_matches_botocore_signer():
 
 def test_writer_sends_acl_checksum_and_token():
     w = s3.S3Writer("b-1", "eu-north-1", StaticCreds("TOKEN"))
-    path, h = w.build("cygne-app-logs/k.json.gz", b"x", "application/gzip", now=0)
+    _path, h = w.build("cygne-app-logs/k.json.gz", b"x", "application/gzip", now=0)
     assert h["x-amz-acl"] == "bucket-owner-full-control"
     assert h["content-md5"] and h["x-amz-security-token"] == "TOKEN"
     assert "x-amz-security-token" in h["authorization"]

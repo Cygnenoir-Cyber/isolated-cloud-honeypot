@@ -77,12 +77,12 @@ def main(argv=None) -> int:
         print(f"operator username: {username}", file=sys.stderr)
         print(f"password written to {args.password_file} (mode 0600)", file=sys.stderr)
     else:
-        print("", file=sys.stderr)
+        print(file=sys.stderr)
         print("Operator credential. Store it in your password manager now; it is shown once.",
               file=sys.stderr)
         print(f"  username: {username}", file=sys.stderr)
         print(f"  password: {password}", file=sys.stderr)
-        print("", file=sys.stderr)
+        print(file=sys.stderr)
     return 0
 
 

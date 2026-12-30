@@ -82,7 +82,7 @@ location, and the honeypot is still as sealed as before.
 ### Requester lookups
 
 | Approach | Trade-off | Decision |
-|---|---|---|
+| --- | --- | --- |
 | Lookup function in AWS outside the VPC for AbuseIPDB; location from an offline database on the instance; console internal API serves both | Honeypot stays sealed; one small free Lambda | **Chosen** |
 | Open HTTPS egress from the instance and call AbuseIPDB from the app | Simplest, but a compromised box gets the internet and AWS cannot restrict 443 to one domain | Rejected by owner after discussion |
 | Lookups in the operator's browser | Key in the browser, looser CSP, nothing checked while the console is closed | Rejected |
@@ -91,7 +91,7 @@ location, and the honeypot is still as sealed as before.
 ### Updates
 
 | Approach | Trade-off | Decision |
-|---|---|---|
+| --- | --- | --- |
 | `scripts/update.py` on the operator machine: fetch latest source, redeploy; the new instance restores history from `captures/` | Keeps the immutable model; needs the operator to run it | **Chosen** |
 | GitHub Actions deploy on release via an AWS OIDC role | Fully automatic, but gives CI a role that can change the stack; every adopter must set it up | Not now |
 | Instance pulls new releases from its bucket and swaps code in place | Exposed box gets write power over its own code | Rejected |
@@ -113,7 +113,7 @@ light theme. System font stack only (no web fonts).
 session they behave exactly as `/console` does today: redirect to `/login`):
 
 | Path | Content |
-|---|---|
+| --- | --- |
 | `/console` | Overview: 6 stat cards with sparklines (requests, unique IPs, countries, AbuseIPDB flagged with score 75 or more, canary replays, login attempts), world map, top countries, client mix, live request table, IP profile panel |
 | `/console/feed` | Full request table, filters (client class, status, method, score band, country), paging |
 | `/console/map` | Full-width map, country table |
@@ -172,7 +172,7 @@ placed under the public `/static/`.
 **Branding:** honeypot logo from `assets/honeypot-logo.svg` (hexagon cell,
 honey drop, circuit lines in Cygne orange, blue and red), company logo from
 `assets/cygne-logo-96.png`; both copied into the app package as console
-assets. Footer: logo, "Isolated Cloud Honeypot <version>", links to docs (no
+assets. Footer: logo, "Isolated Cloud Honeypot `<version>`", links to docs (no
 "open source" wording until the repository has a licence); right side "Made by"
 plus Cygne logo, "Cygne Noir Cyber", `cygnenoircyber.com`; plus the DB-IP
 attribution "IP geolocation by DB-IP" linking to db-ip.com (licence
@@ -232,7 +232,7 @@ which validates the key with one check of a well-known address and writes
 the outcome to `intel/status.json`. After a save the instance re-reads the
 status every 15 seconds for 3 minutes (then back to every 5 minutes), so the
 page shows "valid" or "key rejected" within about a minute. The form never
-shows the key again. The function, not the instance, records "set on <date>,
+shows the key again. The function, not the instance, records "set on `<date>`,
 ends in <last 4>" in `intel/status.json`, so it survives instance
 replacement. Remove deletes the object; the next run writes "not configured".
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -59,7 +60,7 @@ def test_security_group_in_80_443_out_s3_only(tpl):
 
 
 def test_no_ssh_no_key_pair_no_ssm(tpl):
-    text = open(TEMPLATE, encoding="utf-8").read()
+    text = pathlib.Path(TEMPLATE).read_text(encoding="utf-8")
     assert "KeyName" not in text and "AmazonSSMManagedInstanceCore" not in text
     assert ": 22," not in text and "FromPort: 22" not in text
 
@@ -253,7 +254,7 @@ def test_central_off_by_default(tpl):
 
 
 def test_no_account_ids_or_secrets_in_template():
-    text = open(TEMPLATE, encoding="utf-8").read()
+    text = pathlib.Path(TEMPLATE).read_text(encoding="utf-8")
     assert not re.search(r"(?<![\w$])\d{12}(?!\w)", text)
     assert "AKIA" not in text
 
@@ -263,7 +264,7 @@ def test_no_account_ids_or_secrets_in_template():
 def test_cfn_lint():
     exe = os.environ.get("CFN_LINT") or shutil.which("cfn-lint")
     proc = subprocess.run([exe, "--regions", "us-east-1", "eu-north-1", "ap-south-1",
-                           "--", TEMPLATE], capture_output=True, text=True)
+                           "--", TEMPLATE], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 

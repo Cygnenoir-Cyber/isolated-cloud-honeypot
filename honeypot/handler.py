@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import http.server
@@ -11,12 +12,11 @@ import re
 import socket
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-from . import cygne_access, fingerprint, pages, site_pages
+from . import pages, site_pages
+from .auth import COOKIE_VALUE_RE, LOGIN_BODY_MAX, SESSION_ABSOLUTE_S, new_token, parse_login_body, safe_username
 from .persona import Persona
-from .auth import (LOGIN_BODY_MAX, SESSION_ABSOLUTE_S, COOKIE_VALUE_RE,
-                   new_token, parse_login_body, safe_username)
 
 MAX_REQUEST_LINE = 8192
 MAX_BODY_READ = 64 * 1024
@@ -25,14 +25,14 @@ BODY_SAMPLE = 2048
 HEADER_VALUE_MAX = 1024
 HEADERS_TOTAL_MAX = 16 * 1024
 
-SECURITY_HEADERS: List[Tuple[str, str]] = [
-    ("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; "
-                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+SECURITY_HEADERS: list[tuple[str, str]] = [
+    ("Content-Security-Policy", ("default-src 'none'; style-src 'self'; img-src 'self'; "
+                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
-    ("Permissions-Policy", "accelerometer=(), camera=(), geolocation=(), gyroscope=(), "
-                           "microphone=(), payment=(), usb=(), interest-cohort=()"),
+    ("Permissions-Policy", ("accelerometer=(), camera=(), geolocation=(), gyroscope=(), "
+                           "microphone=(), payment=(), usb=(), interest-cohort=()")),
     ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
     ("Cache-Control", "no-store"),
@@ -47,7 +47,7 @@ TEXT = "text/plain; charset=utf-8"
 JSON = "application/json"
 
 # Routes: exact path -> (template, allowed methods). GET implies HEAD.
-EXACT_ROUTES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+EXACT_ROUTES: dict[str, tuple[str, tuple[str, ...]]] = {
     "/": ("/", ("GET",)),
     "/pricing": ("/pricing", ("GET",)),
     "/docs": ("/docs", ("GET",)),
@@ -82,7 +82,7 @@ NO_BODY_SAMPLE_ROUTES = frozenset({"/login", "/console/integrations", "/console/
 API_RE = re.compile(r"^/api/v[1-4](/.*)$")
 
 
-def decoy_headers(persona: Persona) -> List[Tuple[str, str]]:
+def decoy_headers(persona: Persona) -> list[tuple[str, str]]:
     """The security headers of the public site: the same protection on every
     install, in the install's own order and wording, so the header block does
     not identify the project."""
@@ -104,7 +104,7 @@ UNMATCHED_METHODS = ("GET", "POST")
 
 class Response:
     def __init__(self, status: int, body: bytes = b"", ctype: str = TEXT,
-                 headers: Optional[List[Tuple[str, str]]] = None, csp: Optional[str] = None) -> None:
+                 headers: list[tuple[str, str]] | None = None, csp: str | None = None) -> None:
         self.status = status
         self.body = body
         self.ctype = ctype
@@ -112,9 +112,9 @@ class Response:
         self.csp = csp  # replaces the default Content-Security-Policy when set
 
 
-def parse_cookies(header: Optional[str], names: Tuple[str, ...]) -> Dict[str, str]:
+def parse_cookies(header: str | None, names: tuple[str, ...]) -> dict[str, str]:
     """Only the cookie names this app sets, only well-formed values."""
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     if not header or len(header) > 4096:
         return out
     for part in header.split(";"):
@@ -129,7 +129,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 10
 
     # -- quiet: everything goes to SQLite instead -------------------------------
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: Any) -> None:
         return
 
     def log_request(self, code: Any = "-", size: Any = "-") -> None:
@@ -141,20 +141,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # -- the request cycle ------------------------------------------------------
     def setup(self) -> None:
         super().setup()
-        self.ctx: Dict[str, Any] = {}
-        self.tls_info: Dict[str, Any] = dict(getattr(self.server.local, "tls", None) or {})
+        self.ctx: dict[str, Any] = {}
+        self.tls_info: dict[str, Any] = dict(getattr(self.server.local, "tls", None) or {})
         self.plain_on_tls: bool = bool(getattr(self.server.local, "plain_on_tls", False))
 
-    def send_error(self, code: int, message: Optional[str] = None, explain: Optional[str] = None) -> None:
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         """Fixed body, never the client's input."""
         self.close_connection = True
         self._send(self._error(code), head=False)
 
-    def _error(self, status: int, headers: Optional[List[Tuple[str, str]]] = None) -> Response:
+    def _error(self, status: int, headers: list[tuple[str, str]] | None = None) -> Response:
         body, ctype = pages.error_text(self.server.app.persona, status)
         return Response(status, body, ctype, headers)
 
-    def _api_error(self, status: int, kind: str, headers: Optional[List[Tuple[str, str]]] = None) -> Response:
+    def _api_error(self, status: int, kind: str, headers: list[tuple[str, str]] | None = None) -> Response:
         return Response(status, pages.error_json(self.server.app.persona, kind), JSON, headers)
 
     def handle_one_request(self) -> None:
@@ -200,10 +200,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print(f"handler error: {type(exc).__name__}", file=sys.stderr)
             if not self.resp_status:
                 self._send(self._error(500), head=False)
-        try:
+        with contextlib.suppress(OSError):
             self.wfile.flush()
-        except OSError:
-            pass
         self._record()
 
     # -- sending -------------------------------------------------------------
@@ -249,7 +247,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.body = b""
 
     # -- routing --------------------------------------------------------------
-    def _route(self) -> Tuple[str, Tuple[str, ...]]:
+    def _route(self) -> tuple[str, tuple[str, ...]]:
         path = self.ctx["path"]
         if self.command == "CONNECT" or path.startswith(("http://", "https://")):
             return "/{proxy}", ()
@@ -267,7 +265,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return "/api/v1/users/{id}", ("GET",)
         return "/{unmatched}", UNMATCHED_METHODS
 
-    def _not_allowed(self, methods: Tuple[str, ...]) -> Response:
+    def _not_allowed(self, methods: tuple[str, ...]) -> Response:
         allow = ", ".join(methods + (("HEAD",) if "GET" in methods else ()))
         return self._error(405, [("Allow", allow)])
 
@@ -376,17 +374,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def is_tls(self) -> bool:
         return self.server.listener_name == "https"
 
-    def _cookies(self) -> Dict[str, str]:
+    def _cookies(self) -> dict[str, str]:
         p = self.server.app.persona
         return parse_cookies(self.headers.get("Cookie"), (p.pre_cookie, p.session_cookie))
 
-    def _cookie(self, name: str, value: str, max_age: int) -> Tuple[str, str]:
-        return ("Set-Cookie", f"{name}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; "
-                              f"Max-Age={max_age}")
+    def _cookie(self, name: str, value: str, max_age: int) -> tuple[str, str]:
+        return ("Set-Cookie", (f"{name}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; "
+                              f"Max-Age={max_age}"))
 
     def _login_page(self, status: int, error: bool, notice: str = "") -> Response:
         app = self.server.app
-        headers: List[Tuple[str, str]] = []
+        headers: list[tuple[str, str]] = []
         if self.is_tls and app.auth is not None:
             pre = new_token()
             headers.append(self._cookie(app.persona.pre_cookie, pre, 1800))
@@ -420,7 +418,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             auth.record_failed_form(ip)
             return self._login_page(401, True)
         outcome = auth.attempt(ip, fields["username"], fields["password"])
-        fields["password"] = ""
+        fields["password"] = ""  # nosec B105 - not a password
         if outcome == "ok":
             token = auth.new_session(ip)
             self.ctx["auth"] = "ok"
@@ -434,7 +432,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._login_page(429, False, site_pages.too_many(app.persona))
         return self._login_page(401, True)
 
-    def _session(self) -> Optional[str]:
+    def _session(self) -> str | None:
         app = self.server.app
         if not self.is_tls or app.auth is None:
             return None
@@ -476,8 +474,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                          self._cookie(app.persona.session_cookie, "", 0)])
 
     # -- recording ------------------------------------------------------------
-    def _headers_list(self) -> List[List[str]]:
-        out: List[List[str]] = []
+    def _headers_list(self) -> list[list[str]]:
+        out: list[list[str]] = []
         total = 0
         if getattr(self, "headers", None) is None:
             return out

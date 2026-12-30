@@ -14,14 +14,14 @@ import os
 import re
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 from urllib.parse import parse_qsl, unquote
 
 GET = ("GET",)
 GET_POST = ("GET", "POST")
 POST = ("POST",)
 
-EXACT: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+EXACT: dict[str, tuple[str, tuple[str, ...]]] = {
     "/console": ("/console", GET),
     "/console/feed": ("/console/feed", GET),
     "/console/map": ("/console/map", GET),
@@ -36,25 +36,25 @@ EXACT: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "/console/api/map": ("/console/api/map", GET),
     "/console/api/intel/status": ("/console/api/intel/status", GET),
 }
-PREFIXES: List[Tuple[str, str, Tuple[str, ...]]] = [
+PREFIXES: list[tuple[str, str, tuple[str, ...]]] = [
     ("/console/api/ip/", "/console/api/ip/{ip}", GET),
     ("/console/ip/", "/console/ip/{ip}", GET),
     ("/console/assets/", "/console/assets/{file}", GET),
 ]
 UNMATCHED = ("/console/{unmatched}", ("GET",))
-METHODS: Dict[str, Tuple[str, ...]] = dict(
-    [(t, m) for t, m in EXACT.values()] + [(t, m) for _, t, m in PREFIXES])
+METHODS: dict[str, tuple[str, ...]] = dict(
+    list(EXACT.values()) + [(t, m) for _, t, m in PREFIXES])
 
 PAGES = {"/console", "/console/feed", "/console/map", "/console/ips", "/console/canaries",
          "/console/logins", "/console/settings", "/console/integrations",
          "/console/integrations/remove", "/console/ip/{ip}"}
 
-RANGES: Dict[str, float] = {"1h": 3600.0, "24h": 86400.0, "7d": 7 * 86400.0, "30d": 30 * 86400.0}
+RANGES: dict[str, float] = {"1h": 3600.0, "24h": 86400.0, "7d": 7 * 86400.0, "30d": 30 * 86400.0}
 DEFAULT_RANGE = "24h"
 UA_CLASSES = ("ai_crawler", "ai_agent", "scanner", "crawler", "script", "automation", "browser", "none",
               "unknown")
 BANDS = ("high", "medium", "low", "unknown")
-FILTER_RULES: Dict[str, Any] = {
+FILTER_RULES: dict[str, Any] = {
     "class": lambda v: v in UA_CLASSES,
     "status": re.compile(r"^[0-9]{3}$").match,
     "method": re.compile(r"^[A-Z]{3,7}$").match,
@@ -68,9 +68,9 @@ SEGMENT_RE = re.compile(r"^[0-9A-Fa-f.:%]{2,64}$")
 
 # Which query parameters each page accepts. Anything else is a 400. The API
 # routes are checked by api.handle (Task 3a), which applies the same rules.
-ALLOWED: Dict[str, Tuple[str, ...]] = {
+ALLOWED: dict[str, tuple[str, ...]] = {
     "/console": ("range",),
-    "/console/feed": FILTERS + ("before",),
+    "/console/feed": (*FILTERS, "before"),
     "/console/map": ("range",),
     "/console/ips": ("range", "q"),
     "/console/canaries": ("range",),
@@ -81,7 +81,7 @@ ALLOWED: Dict[str, Tuple[str, ...]] = {
     "/console/ip/{ip}": (),
     "/console/assets/{file}": (),
 }
-API_NAMES: Dict[str, str] = {
+API_NAMES: dict[str, str] = {
     "/console/api/summary": "summary", "/console/api/requests": "requests",
     "/console/api/map": "map", "/console/api/intel/status": "intel_status",
     "/console/api/ip/{ip}": "ip",
@@ -91,13 +91,13 @@ DONE_NOTICES = ("saved", "removed")
 FORM_MAX = 512
 
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
-ASSETS: Dict[str, str] = {
+ASSETS: dict[str, str] = {
     "console.css": "text/css; charset=utf-8",
     "console.js": "text/javascript; charset=utf-8",
     "honeypot.svg": "image/svg+xml",
     "cygne.png": "image/png",
 }
-_asset_cache: Dict[str, bytes] = {}
+_asset_cache: dict[str, bytes] = {}
 
 
 class BadRequest(ValueError):
@@ -107,7 +107,7 @@ class BadRequest(ValueError):
 class Params:
     """Validated query parameters for one console request."""
 
-    def __init__(self, range_key: str = DEFAULT_RANGE, filters: Optional[Dict[str, str]] = None,
+    def __init__(self, range_key: str = DEFAULT_RANGE, filters: dict[str, str] | None = None,
                  before: int = 0, q: str = "", done: str = "") -> None:
         self.range_key = range_key
         self.filters = filters or {}
@@ -120,7 +120,7 @@ class Params:
         return RANGES[self.range_key]
 
 
-def route_for(path: str) -> Tuple[str, Tuple[str, ...]]:
+def route_for(path: str) -> tuple[str, tuple[str, ...]]:
     """Template and allowed methods for a path equal to /console or under it."""
     if path in EXACT:
         return EXACT[path]
@@ -130,16 +130,16 @@ def route_for(path: str) -> Tuple[str, Tuple[str, ...]]:
     return UNMATCHED
 
 
-def query_dict(query: str) -> Dict[str, str]:
+def query_dict(query: str) -> dict[str, str]:
     """name -> value; undecodable, overlong or repeated parameters are a 400."""
     if len(query) > 2048:
         raise BadRequest("query too long")
     try:
         pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=False, max_num_fields=16,
                           errors="strict")
-    except (ValueError, UnicodeDecodeError):
-        raise BadRequest("unparsable query")
-    seen: Dict[str, str] = {}
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise BadRequest("unparsable query") from exc
+    seen: dict[str, str] = {}
     for name, value in pairs:
         if name in seen:
             raise BadRequest("repeated parameter")
@@ -190,14 +190,14 @@ def parse_ip(segment: str) -> str:
     text = unquote(segment)
     try:
         addr = ipaddress.ip_address(text)
-    except ValueError:
-        raise BadRequest("ip")
+    except ValueError as exc:
+        raise BadRequest("ip") from exc
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
     return str(addr)
 
 
-def read_asset(name: str) -> Optional[bytes]:
+def read_asset(name: str) -> bytes | None:
     if name not in ASSETS:
         return None
     if name not in _asset_cache:
@@ -206,7 +206,7 @@ def read_asset(name: str) -> Optional[bytes]:
     return _asset_cache[name]
 
 
-def _form(handler: Any, names: Tuple[str, ...]) -> Optional[Dict[str, str]]:
+def _form(handler: Any, names: tuple[str, ...]) -> dict[str, str] | None:
     """A small urlencoded form with exactly the given field names, or None."""
     ctype = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     body = handler.body or b""
@@ -227,7 +227,7 @@ def dispatch(handler: Any, route: str, method: str) -> Any:
     """Serve one console request. Always returns a handler.Response."""
     from ..handler import CONSOLE_CSP, HTML, JSON, TEXT, Response
 
-    def plain(status: int, text: str, headers: Optional[List[Tuple[str, str]]] = None) -> Any:
+    def plain(status: int, text: str, headers: list[tuple[str, str]] | None = None) -> Any:
         return Response(status, (text + "\n").encode("ascii"), TEXT, headers, csp=CONSOLE_CSP)
 
     def page(body: bytes, status: int = 200) -> Any:
@@ -328,8 +328,8 @@ def _page_response(handler: Any, app: Any, ctx: Any, route: str, method: str, ip
 def _integrations_post(handler: Any, app: Any, ctx: Any, route: str, csrf: str, now: float,
                        page: Any, plain: Any, redirect: Any) -> Any:
     """Save or remove the AbuseIPDB key. The key is never echoed or logged."""
-    from . import pages
     from .. import intel
+    from . import pages
     if len(handler.body or b"") > FORM_MAX:
         return plain(400, "Bad request")
     saving = route == "/console/integrations"

@@ -205,9 +205,9 @@ def test_map_points_buckets(store):
     assert (top["lat"], top["lon"], top["count"], top["worst_score"]) == (50, 9, 6, 90)
     assert top["country"] == "DE" and top["label"] == "Frankfurt, Germany"
     assert top["band"] == "high"
-    us = [p for p in pts if p["country"] == "US"][0]
+    us = next(p for p in pts if p["country"] == "US")
     assert (us["count"], us["worst_score"], us["band"]) == (4, 40, "medium")
-    br = [p for p in pts if p["country"] == "BR"][0]
+    br = next(p for p in pts if p["country"] == "BR")
     assert br["worst_score"] is None and br["band"] == "unknown"
     assert queries.location_unknown(store, NOW - 86400) == 1
     assert queries.map_points(store, NOW + 10) == []
@@ -224,12 +224,12 @@ def test_render_map_points_and_colours(store):
     hrefs = sorted(a.get("href") for a in links)
     assert hrefs == ["/console/feed?country=BR", "/console/feed?country=DE",
                      "/console/feed?country=US"]
-    de = [a for a in links if a.get("href").endswith("DE")][0]
+    de = next(a for a in links if a.get("href").endswith("DE"))
     assert de.find(ns + "title").text == "Frankfurt, Germany: 5 requests, worst score 90"
     assert {c.get("fill") for c in de.findall(ns + "circle")} == {"#dc2626"}
-    us = [a for a in links if a.get("href").endswith("US")][0]
+    us = next(a for a in links if a.get("href").endswith("US"))
     assert {c.get("fill") for c in us.findall(ns + "circle")} == {"#d97706"}
-    br = [a for a in links if a.get("href").endswith("BR")][0]
+    br = next(a for a in links if a.get("href").endswith("BR"))
     assert {c.get("fill") for c in br.findall(ns + "circle")} == {"#94a3b8"}
     assert "worst" not in br.find(ns + "title").text
     assert len(root.findall(".//" + ns + "path[@class='arc']")) == 3
@@ -239,7 +239,7 @@ def test_render_map_points_and_colours(store):
 
 def test_render_caps_arcs_and_handles_unknown_region():
     pts = [{"lat": float(i % 60), "lon": float(i * 3 - 170), "count": 100 - i,
-            "worst_score": 80, "label": "P%d" % i, "country": "US"} for i in range(50)]
+            "worst_score": 80, "label": f"P{i}", "country": "US"} for i in range(50)]
     svg = worldmap.render(pts, "us-east-1")
     assert svg.count('class="arc"') == 30
     assert svg.count('<a class="pt"') == 50
@@ -288,7 +288,7 @@ def test_attacker_strings_escaped(store):
     back = json.loads(raw)
     paths = {r["path"] for r in back["rows"]}
     assert HOSTILE_PATH in paths and NON_UTF8 in paths
-    hostile = [r for r in back["rows"] if r["path"] == HOSTILE_PATH][0]
+    hostile = next(r for r in back["rows"] if r["path"] == HOSTILE_PATH)
     assert hostile["user_agent"] == HOSTILE_UA
     assert len(hostile["query"]) == queries.MAX_TEXT
 
@@ -402,8 +402,7 @@ def test_api_shapes(store):
 
 
 def test_worldmap_clean_strips_characters_invalid_in_xml():
-    from honeypot.console import worldmap
-    bad = "".join(chr(c) for c in list(range(0, 9)) + [0x0B, 0x0C] + list(range(0x0E, 0x20)) + [0x7F, 0xFFFE, 0xFFFF])
+    bad = "".join(chr(c) for c in [*list(range(9)), 11, 12, *list(range(14, 32)), 127, 65534, 65535])
     assert worldmap._clean(bad) == "?" * len(bad)
     keep = "Tab\there\nline\r S\u00e3o Paulo \u6771\u4eac ~ A-z"
     assert worldmap._clean(keep) == keep

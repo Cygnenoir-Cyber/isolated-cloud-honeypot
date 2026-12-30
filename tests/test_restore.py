@@ -4,6 +4,7 @@ import datetime as dt
 import gzip
 import json
 import os
+import pathlib
 import threading
 import time
 
@@ -132,7 +133,7 @@ def test_crash_mid_file_leaves_no_rows_and_no_mark(tmp_path):
 
     def failing(key, requests_rows, connection_rows, reserve=100000):
         if key == bad:  # a row that breaks NOT NULL after the first rows went in
-            requests_rows = requests_rows + [{"ts": NOW - 3598, "listener": None, "src_ip": "x"}]
+            requests_rows = [*requests_rows, {"ts": NOW - 3598, "listener": None, "src_ip": "x"}]
         return real(key, requests_rows, connection_rows, reserve)
 
     s.import_file = failing
@@ -303,4 +304,4 @@ def test_database_from_before_masking_is_cleaned_once(tmp_path):
     m = Masker(b"k" * 32)
     assert s.mask_stored(m) == 3 and s.mask_stored(m) == 0
     for name in os.listdir(tmp_path):
-        assert pw.encode() not in open(tmp_path / name, "rb").read(), name
+        assert pw.encode() not in pathlib.Path(tmp_path / name).read_bytes(), name

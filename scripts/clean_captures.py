@@ -19,13 +19,14 @@ import os
 import secrets
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _p in (ROOT, os.path.dirname(os.path.abspath(__file__))):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 from _aws import Aws, AwsError, check_stack_name  # noqa: E402
+
 from honeypot.masking import Masker  # noqa: E402
 from honeypot.restore import KEY_RE, MASKED_SUFFIX, _row_from_export, masked_key  # noqa: E402
 from honeypot.store import export_lines  # noqa: E402
@@ -34,17 +35,17 @@ PREFIX = "captures/"
 BATCH = 1000
 
 
-def list_keys(aws: Aws, bucket: str) -> List[str]:
+def list_keys(aws: Aws, bucket: str) -> list[str]:
     text = aws.text("s3api", "list-objects-v2", "--bucket", bucket, "--prefix", PREFIX,
                     "--query", "Contents[].Key")
     return [k for k in text.split() if KEY_RE.match(k)]  # our own names hold no spaces
 
 
-def mask_file(body: bytes, kind: str, masker: Masker) -> Tuple[bytes, int]:
+def mask_file(body: bytes, kind: str, masker: Masker) -> tuple[bytes, int]:
     """(the masked file, lines dropped because they could not be read)."""
     if kind != "requests":  # connections hold no request, only a TLS hello
         return body, 0
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     bad = 0
     for line in gzip.decompress(body).decode("utf-8").split("\n"):
         if not line.strip():
@@ -57,7 +58,7 @@ def mask_file(body: bytes, kind: str, masker: Masker) -> Tuple[bytes, int]:
     return gzip.compress(text.encode("utf-8"), mtime=0), bad
 
 
-def delete_keys(aws: Aws, bucket: str, keys: List[str], tmp: str) -> None:
+def delete_keys(aws: Aws, bucket: str, keys: list[str], tmp: str) -> None:
     path = os.path.join(tmp, "delete.json")
     for i in range(0, len(keys), BATCH):
         with open(path, "w", encoding="utf-8") as fh:
@@ -114,7 +115,7 @@ def clean(aws: Aws, bucket: str, delete: bool = False, say=print) -> int:
     return len(ready)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="clean_captures.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--stack", required=True)

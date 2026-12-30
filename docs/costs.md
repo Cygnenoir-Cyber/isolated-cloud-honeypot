@@ -5,7 +5,7 @@ Mumbai (`ap-south-1`), 730 hours a month, checked on 23 December 2026. Other
 regions differ a little, so check the current price for yours.
 
 | Item | USD a month |
-|---|---|
+| --- | --- |
 | EC2 `t4g.micro` (the default) | 4.09 |
 | Public IPv4 address | 3.65 |
 | 8 GB gp3 volume | 0.73 |
@@ -23,7 +23,7 @@ alert when you start.
 These add cents or nothing:
 
 | Item | Cost |
-|---|---|
+| --- | --- |
 | CPU credits | Set to `standard`: a busy instance slows down instead of billing extra. |
 | S3 gateway endpoint | Free. |
 | S3 storage and requests | Cents. Storage is bounded by the retention window. |

@@ -15,14 +15,14 @@ def read(rel):
 
 def test_mkdocs_nav_files_exist():
     nav = read("mkdocs.yml").split("\nnav:\n", 1)[1]
-    files = re.findall(r"^\s*-\s+[^:\n]+:\s*(\S+\.md)\s*$", nav, re.M)
+    files = re.findall(r"^\s*-\s+[^:\n]+:\s*(\S+\.md)\s*$", nav, re.MULTILINE)
     assert len(files) >= 12
     for name in files:
         assert os.path.isfile(os.path.join(ROOT, "docs", name)), name
 
 
 def test_workflow_actions_pinned_by_sha():
-    uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)", read(".github/workflows/docs.yml"), re.M)
+    uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)", read(".github/workflows/docs.yml"), re.MULTILINE)
     assert len(uses) >= 5
     for ref in uses:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), ref

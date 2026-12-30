@@ -13,10 +13,10 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from typing import Callable, List, Optional
+from typing import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _aws import Aws, AwsError, check_stack_name  # noqa: E402
+from _aws import Aws, AwsError, check_stack_name
 
 
 def destroy(stack: str, aws: Aws, ask: Callable[[str], str] = input) -> bool:
@@ -40,7 +40,7 @@ def destroy(stack: str, aws: Aws, ask: Callable[[str], str] = input) -> bool:
     return True
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="destroy.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--stack", required=True)

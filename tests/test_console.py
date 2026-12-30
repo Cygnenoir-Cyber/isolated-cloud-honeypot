@@ -9,6 +9,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import pathlib
 import re
 import socket
 import ssl
@@ -188,8 +189,8 @@ def seed(app):
 def assert_clean_html(body: bytes):
     text = body.decode("utf-8")
     assert not re.search(r"<[^>]*\sstyle\s*=", text), "inline style attribute"
-    assert not re.search(r"<[^>]*\son[a-z]+\s*=", text, re.I), "inline event handler"
-    scripts = re.findall(r"<script\b[^>]*>", text, re.I)
+    assert not re.search(r"<[^>]*\son[a-z]+\s*=", text, re.IGNORECASE), "inline event handler"
+    scripts = re.findall(r"<script\b[^>]*>", text, re.IGNORECASE)
     assert scripts == ['<script src="/console/assets/console.js" defer>'], scripts
     assert DASHES.isdisjoint(text)
     assert "open source" not in text.lower()
@@ -371,7 +372,7 @@ def test_operator_rows_excluded(app, operator_secret):
 def test_integrations_save_and_remove(app, operator_secret):
     cookie = session(app, operator_secret["password"])
     _, d = get(app, cookie, "/console/integrations")
-    csrf = re.search(rb'action="/console/integrations".*?name="csrf" value="([^"]+)"', d, re.S).group(1)
+    csrf = re.search(rb'action="/console/integrations".*?name="csrf" value="([^"]+)"', d, re.DOTALL).group(1)
     form = {"Content-Type": "application/x-www-form-urlencoded"}
     form.update(cookie)
     # wrong token: refused, nothing stored
@@ -540,7 +541,7 @@ def test_asset_files_and_script_rules():
     for name in router.ASSETS:
         assert router.read_asset(name)
     assert router.read_asset("router.py") is None and router.read_asset("../pages.py") is None
-    js = open(os.path.join(assets, "console.js"), encoding="utf-8").read()
+    js = pathlib.Path(os.path.join(assets, "console.js")).read_text(encoding="utf-8")
     for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(",
                    "new Function", "setTimeout(\"", "setInterval(\""):
         assert banned not in js, banned
@@ -549,8 +550,8 @@ def test_asset_files_and_script_rules():
     assert "/console/api/requests?after=" in js and "/console/api/ip/" in js
     assert "/console/api/summary" in js and "5000" in js and "60000" in js
     assert "visibilityState" in js
-    css = open(os.path.join(assets, "console.css"), encoding="utf-8").read()
-    for colour in ("#f6f7fb", "#ffffff", "#e6e8ef", "#0f172a", "#64748b", "#4f46e5", "#dc2626",
+    css = pathlib.Path(os.path.join(assets, "console.css")).read_text(encoding="utf-8")
+    for colour in ("#f6f7fb", "#fff", "#e6e8ef", "#0f172a", "#64748b", "#4f46e5", "#dc2626",
                    "#d97706", "#059669", "#f36b23"):
         assert colour in css, colour
     assert "@import" not in css and "url(" not in css  # system fonts only, nothing fetched

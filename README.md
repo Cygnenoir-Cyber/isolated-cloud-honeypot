@@ -20,7 +20,7 @@ is no SSH, no Session Manager and no dependency on any other platform.
 > Running a honeypot invites attacks on purpose. Use a dedicated AWS account
 > of its own, put nothing real on it, and check that your provider's and your
 > organisation's rules allow it.
-
+>
 > **Reporting is off.** This version shares nothing with anyone. Later
 > versions will require reporting to a shared intelligence platform, which
 > does not accept reports yet. `--reporting dry-run` shows what would be
@@ -29,7 +29,7 @@ is no SSH, no Session Manager and no dependency on any other platform.
 ## What you get
 
 | Piece | What it does |
-|---|---|
+| --- | --- |
 | Public UI | Landing page and API docs of a fictional product, plus `/login`. Name, texts, layout, colours, error pages and certificate are made up on each install, so installs do not look alike. |
 | Decoy API | `/api/v1/*`, `/graphql`, `/openapi.json`, `/llms.txt`, `/robots.txt`, `/.env`, `/.git/config`, `/config.json`, `/admin` (Basic auth). It hands out made-up secrets that work nowhere and follow no real provider's format; a later request that carries one is tagged `canary=replayed`. |
 | Operator login | `/login` over HTTPS. A random username and a 120 character password, argon2id (64 MiB, t=3), CSRF, per-IP and per-account lockout, one hash check at a time, IP-bound sessions. The page claims a short maximum length as bait. |
@@ -44,7 +44,7 @@ Design and reasoning: [docs/design.md](docs/design.md).
 
 ## Repository layout
 
-```
+```text
 honeypot/                 the app (Python 3.9+, standard library + argon2-cffi)
 cloudformation/           honeypot.yaml: the whole stack, one template
 deploy/                   install.sh and the systemd unit run on the instance,
@@ -126,7 +126,7 @@ in.
 current value (or the default on the first run).
 
 | Flag | Parameter | Default | Meaning |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `--stack` | (stack name) | required | CloudFormation stack name. |
 | `--region` | (stack region) | required | Where to run. Pick a region nothing else of yours uses. |
 | `--profile` | (AWS CLI) | `AWS_PROFILE`, then default | AWS CLI profile to deploy with. |
@@ -186,7 +186,7 @@ The central copy is optional; the regional bucket keeps working either way.
 There is no shell access by design. Every change replaces the instance:
 
 | Task | Command |
-|---|---|
+| --- | --- |
 | Ship new app code | `python scripts/update.py --stack honeypot --region eu-north-1` (keeps captured history) |
 | Rotate the operator password | `python scripts/deploy.py --stack honeypot --region eu-north-1 --rotate-password` |
 | Fresh instance, nothing changed | `python scripts/deploy.py --stack honeypot --region eu-north-1 --replace` |
@@ -201,7 +201,7 @@ shutdown.
 
 Where the data is:
 
-```
+```text
 s3://honeypot-logs-<account>-<region>/
   AWSLogs/<account>/vpcflowlogs/<region>/YYYY/MM/DD/...   VPC flow logs
   cygne-app-logs/AWSLogs/<account>/CloudTrail/<region>/... access logs

@@ -8,6 +8,7 @@ virtual-hosted endpoint is used.
 from __future__ import annotations
 
 import base64
+import builtins
 import datetime as dt
 import email.utils
 import hashlib
@@ -18,8 +19,8 @@ import ssl
 import threading
 import time
 import urllib.parse
-import xml.etree.ElementTree as ET
-from typing import Dict, List, Mapping, Optional, Tuple
+import xml.etree.ElementTree as ET  # nosec B405 - only S3 replies
+from collections.abc import Mapping
 
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
@@ -48,7 +49,7 @@ def sign_request(method: str, host: str, path: str, query: str, headers: Mapping
     canon = {k.lower().strip(): " ".join(str(v).strip().split()) for k, v in headers.items()}
     signed = ";".join(sorted(canon))
     canonical_headers = "".join(f"{k}:{canon[k]}\n" for k in sorted(canon))
-    canonical_request = "\n".join([method, path, query, canonical_headers, signed, payload_hash])
+    canonical_request = f"{method}\n{path}\n{query}\n{canonical_headers}\n{signed}\n{payload_hash}"
     date = amz_date[:8]
     scope = f"{date}/{region}/{service}/aws4_request"
     string_to_sign = "\n".join([
@@ -61,7 +62,7 @@ def sign_request(method: str, host: str, path: str, query: str, headers: Mapping
 
 
 class Credentials:
-    def __init__(self, access_key: str, secret_key: str, token: Optional[str] = None,
+    def __init__(self, access_key: str, secret_key: str, token: str | None = None,
                  expires: float = float("inf")) -> None:
         self.access_key = access_key
         self.secret_key = secret_key
@@ -76,10 +77,10 @@ class ImdsCredentials:
 
     def __init__(self, timeout: float = 2.0) -> None:
         self.timeout = timeout
-        self._creds: Optional[Credentials] = None
+        self._creds: Credentials | None = None
         self._lock = threading.Lock()
 
-    def _call(self, method: str, path: str, headers: Dict[str, str]) -> str:
+    def _call(self, method: str, path: str, headers: dict[str, str]) -> str:
         conn = http.client.HTTPConnection(self.HOST, 80, timeout=self.timeout)
         try:
             conn.request(method, path, headers=headers)
@@ -134,14 +135,14 @@ class S3Bucket:
         self.host = f"{bucket}.s3.{region}.amazonaws.com"
         # Where to connect (tests point this at a local fake); the signed Host
         # header is always self.host.
-        self.endpoint: Tuple[str, int] = (self.host, 443)
-        self.ssl_context: Optional[ssl.SSLContext] = None
+        self.endpoint: tuple[str, int] = (self.host, 443)
+        self.ssl_context: ssl.SSLContext | None = None
         # Seconds this host's clock is ahead of S3, from the last response.
-        self.clock_offset: Optional[float] = None
+        self.clock_offset: float | None = None
 
     # -- signing ------------------------------------------------------------
     def sign(self, method: str, path: str, query: str, body: bytes,
-             extra: Optional[Dict[str, str]] = None, now: Optional[float] = None) -> Dict[str, str]:
+             extra: dict[str, str] | None = None, now: float | None = None) -> dict[str, str]:
         """Headers (authorization included) for one request."""
         creds = self.credentials.get()
         t = dt.datetime.fromtimestamp(time.time() if now is None else now, dt.timezone.utc)
@@ -157,7 +158,7 @@ class S3Bucket:
         return headers
 
     def build(self, key: str, body: bytes, content_type: str,
-              now: Optional[float] = None) -> Tuple[str, Dict[str, str]]:
+              now: float | None = None) -> tuple[str, dict[str, str]]:
         """Path and signed headers of a PutObject."""
         path = uri_encode_path(key)
         headers = self.sign("PUT", path, "", body, {
@@ -175,7 +176,7 @@ class S3Bucket:
         return http.client.HTTPSConnection(host, port, timeout=self.timeout, context=ctx)
 
     def _call(self, method: str, path: str, query: str, body: bytes,
-              headers: Dict[str, str]) -> Tuple[int, Dict[str, str], bytes]:
+              headers: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
         conn = self._connection()
         try:
             conn.request(method, path + ("?" + query if query else ""), body=body or None,
@@ -198,8 +199,8 @@ class S3Bucket:
         if status != 200:
             raise OSError(f"S3 PUT {status}: {detail[:300]!r}")
 
-    def get(self, key: str, etag: Optional[str] = None, *,
-            missing_ok: bool = False) -> Optional[Tuple[bytes, str]]:
+    def get(self, key: str, etag: str | None = None, *,
+            missing_ok: bool = False) -> tuple[bytes, str] | None:
         """(body, ETag), or None when the object is missing (404) or unchanged (304).
 
         missing_ok: also return None on 403. Without s3:ListBucket on the key,
@@ -215,11 +216,11 @@ class S3Bucket:
             raise OSError(f"S3 GET {status}: {data[:300]!r}")
         return data, rh.get("etag", "")
 
-    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> List[str]:
+    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> builtins.list[str]:
         """Keys under prefix after start_after (ListObjectsV2), following
         continuation tokens for at most LIST_MAX_PAGES pages of max_keys."""
-        keys: List[str] = []
-        token = ""
+        keys: list[str] = []
+        token = ""  # nosec B105 - not a password
         for _ in range(LIST_MAX_PAGES):
             params = {"list-type": "2", "prefix": prefix, "max-keys": str(max_keys)}
             if start_after:
@@ -231,7 +232,7 @@ class S3Bucket:
             status, _, data = self._call("GET", "/", query, b"", headers)
             if status != 200:
                 raise OSError(f"S3 LIST {status}: {data[:300]!r}")
-            root = ET.fromstring(data)
+            root = ET.fromstring(data)  # nosec B314 - only S3 replies
             for item in root.findall(_S3_NS + "Contents"):
                 k = item.findtext(_S3_NS + "Key")
                 if k:
@@ -241,12 +242,12 @@ class S3Bucket:
                 break
         return keys
 
-    def list_prefixes(self, prefix: str) -> List[str]:
+    def list_prefixes(self, prefix: str) -> builtins.list[str]:
         """Common prefixes one level below prefix (ListObjectsV2 with
         delimiter "/"), e.g. "captures/i-0abc/" for prefix "captures/",
         following continuation tokens for at most LIST_MAX_PAGES pages."""
-        out: List[str] = []
-        token = ""
+        out: list[str] = []
+        token = ""  # nosec B105 - not a password
         for _ in range(LIST_MAX_PAGES):
             params = {"list-type": "2", "prefix": prefix, "delimiter": "/"}
             if token:
@@ -256,7 +257,7 @@ class S3Bucket:
             status, _, data = self._call("GET", "/", query, b"", headers)
             if status != 200:
                 raise OSError(f"S3 LIST {status}: {data[:300]!r}")
-            root = ET.fromstring(data)
+            root = ET.fromstring(data)  # nosec B314 - only S3 replies
             for item in root.findall(_S3_NS + "CommonPrefixes"):
                 p = item.findtext(_S3_NS + "Prefix")
                 if p:

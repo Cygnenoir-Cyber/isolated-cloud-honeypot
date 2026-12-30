@@ -17,9 +17,9 @@ import pytest
 
 from honeypot import s3
 from honeypot.config import Config
-from honeypot.persona import Persona
 from honeypot.console import router
 from honeypot.handler import CONSOLE_CSP, SECURITY_HEADERS
+from honeypot.persona import Persona
 from honeypot.server import App, LocalBucket
 from honeypot.store import SCHEMA_SQL, Store, export_lines
 from tests.test_app import app, flush_and_load, login_session, req, rows  # noqa: F401
@@ -196,7 +196,7 @@ def test_operator_requests_tagged_and_cookie_redacted(app, operator_secret, file
     assert console["operator"] == 1
     assert sid not in console["headers_json"]
     assert "theme=dark; " + NAMES.session_cookie + "=masked:43:" in console["headers_json"]
-    stranger, login = got[0], [x for x in got if x["route"] == "/login" and x["method"] == "POST"][0]
+    stranger, login = got[0], next(x for x in got if x["route"] == "/login" and x["method"] == "POST")
     assert stranger["operator"] == 0 and NAMES.session_cookie + "=masked:43:" in stranger["headers_json"]
     assert NAMES.pre_cookie + "=masked:43:" in login["headers_json"] and login["body_sample"] is None
     for x in got:
@@ -328,7 +328,7 @@ def test_intel_zip_is_reproducible(tmp_path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     p1, sha1 = mod.build_intel_zip(str(tmp_path / "a"))
-    p2, sha2 = mod.build_intel_zip(str(tmp_path / "b"))
+    _p2, sha2 = mod.build_intel_zip(str(tmp_path / "b"))
     assert sha1 == sha2 and re.fullmatch(r"[0-9a-f]{64}", sha1)
     with zipfile.ZipFile(p1) as zf:
         assert zf.namelist() == ["abuseipdb_intel.py"]

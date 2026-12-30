@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import html
 import ipaddress
 import re
-from typing import Any, Dict, Iterable, List, Set
+from collections.abc import Iterable
+from typing import Any
 from urllib.parse import quote, unquote_plus
 
 MIN_LEN = 4
@@ -32,7 +34,7 @@ _B64_RE = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
 _HEX_RE = re.compile(r"(?:[0-9a-fA-F]{2}){4,}")
 _ESC_RE = re.compile(r"\\x([0-9a-fA-F]{2})|\\u00([0-9a-fA-F]{2})")
 
-COUNTRIES: Dict[str, str] = {
+COUNTRIES: dict[str, str] = {
     "us-east-1": "US", "us-east-2": "US", "us-west-1": "US", "us-west-2": "US", "us-gov-east-1": "US",
     "us-gov-west-1": "US", "ca-central-1": "CA", "ca-west-1": "CA", "mx-central-1": "MX", "sa-east-1": "BR",
     "eu-north-1": "SE", "eu-west-1": "IE", "eu-west-2": "GB", "eu-west-3": "FR", "eu-central-1": "DE",
@@ -49,7 +51,7 @@ def country(region: str) -> str:
     return COUNTRIES.get(region, "ZZ")
 
 
-def _base64_forms(raw: bytes) -> Set[str]:
+def _base64_forms(raw: bytes) -> set[str]:
     """The part of base64 text that raw always produces, at each alignment."""
     out = set()
     for pad in range(3):
@@ -62,19 +64,19 @@ def _base64_forms(raw: bytes) -> Set[str]:
     return out
 
 
-def _ip_forms(value: str) -> Set[str]:
+def _ip_forms(value: str) -> set[str]:
     try:
         ip = ipaddress.IPv4Address(value)
     except ValueError:
         return set()
     o = value.split(".")
     n = int(ip)
-    return {"-".join(o), ".".join(reversed(o)), str(n), "0x%08x" % n, "%08x" % n, "0%o" % n,
-            ".".join("0x%02x" % int(x) for x in o), ".".join("0x%x" % int(x) for x in o),
-            ".".join("%04o" % int(x) for x in o), "%x:%x" % (n >> 16, n & 0xFFFF), "%04x:%04x" % (n >> 16, n & 0xFFFF)}
+    return {"-".join(o), ".".join(reversed(o)), str(n), f"0x{n:08x}", f"{n:08x}", f"0{n:o}",
+            ".".join(f"0x{int(x):02x}" for x in o), ".".join(f"0x{int(x):x}" for x in o),
+            ".".join(f"{int(x):04o}" for x in o), f"{n >> 16:x}:{n & 0xFFFF:x}", f"{n >> 16:04x}:{n & 0xFFFF:04x}"}
 
 
-def _read_address(text: str) -> Set[int]:
+def _read_address(text: str) -> set[int]:
     """What 1 to 4 decimal, octal or hexadecimal parts mean as an IPv4 address.
     A leading zero is octal to some programs and decimal to others: both."""
     out = set()
@@ -99,15 +101,13 @@ class IdentityFilter:
         self.values = sorted({str(v).strip() for v in values if v and len(str(v).strip()) >= MIN_LEN
                               and str(v).strip().lower() not in GENERIC_NAMES},
                              key=len, reverse=True)
-        self._addresses: Set[int] = set()
+        self._addresses: set[int] = set()
         for v in self.values:
-            try:
+            with contextlib.suppress(ValueError):
                 self._addresses.add(int(ipaddress.IPv4Address(v)))
-            except ValueError:
-                pass
-        exact: Set[str] = set()  # base64 depends on the case, the rest does not
-        loose: Set[str] = set()
-        self._plain: Set[str] = set()
+        exact: set[str] = set()  # base64 depends on the case, the rest does not
+        loose: set[str] = set()
+        self._plain: set[str] = set()
         for v in self.values:
             names = {v} | _ip_forms(v)
             if " " in v or "-" in v:
@@ -116,13 +116,13 @@ class IdentityFilter:
             for n in names:
                 raw = n.encode("utf-8")
                 loose |= {n, quote(n, safe=""), n.replace(" ", "+"), html.escape(n), raw.hex(),
-                          "".join("%%%02x" % b for b in raw), "".join("\\x%02x" % b for b in raw),
+                          "".join(f"%{b:02x}" for b in raw), "".join(f"\\x{b:02x}" for b in raw),
                           ",".join(str(b) for b in raw)}
                 for form in {n, n.lower(), n.upper()}:
                     exact |= _base64_forms(form.encode("utf-8"))
         pick = lambda forms: "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)  # noqa: E731
                                       if len(f) >= MIN_LEN) or r"(?!)"
-        self._loose = re.compile(pick(loose), re.I)
+        self._loose = re.compile(pick(loose), re.IGNORECASE)
         self._exact = re.compile(pick(exact))
 
     def text(self, s: str) -> str:
@@ -146,9 +146,9 @@ class IdentityFilter:
     # -- the second look ------------------------------------------------------------
     def leaks(self, s: str) -> bool:
         """Is any value still there, up to three encodings deep?"""
-        layer: List[str] = [s]
+        layer: list[str] = [s]
         for _ in range(4):
-            deeper: List[str] = []
+            deeper: list[str] = []
             for t in layer:
                 low = t.lower()
                 if any(p in low for p in self._plain) or any(self._ours(m.group(0)) for m in _ADDR_RE.finditer(t)):
@@ -158,7 +158,7 @@ class IdentityFilter:
         return False
 
     @staticmethod
-    def _decodings(t: str) -> List[str]:
+    def _decodings(t: str) -> list[str]:
         out = []
         for new in (unquote_plus(t, "latin-1"), html.unescape(t),
                     _ESC_RE.sub(lambda m: chr(int(m.group(1) or m.group(2), 16)), t)):

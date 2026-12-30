@@ -8,7 +8,7 @@ public site pages live in site_pages; the operator console in console/.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 from .persona import Persona
 
@@ -44,8 +44,8 @@ def git_config(p: Persona) -> bytes:
     branch = p.pick("gitb", ["main", "master", "production", "release", "develop"])
     core = p.shuffle("gitc", ["repositoryformatversion = 0", "filemode = true", "bare = false",
                               "logallrefupdates = true"])[:p.r("gitn").randint(3, 4)]
-    blocks = [f"[remote \"origin\"]\n\turl = https://{user}:{p.secrets['GIT']}@{host}/{repo}.git\n"
-              "\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+    blocks = [(f"[remote \"origin\"]\n\turl = https://{user}:{p.secrets['GIT']}@{host}/{repo}.git\n"
+              "\tfetch = +refs/heads/*:refs/remotes/origin/*\n"),
               f"[branch \"{branch}\"]\n\tremote = origin\n\tmerge = refs/heads/{branch}\n",
               f"[user]\n\tname = {p.name('gitn')}\n\temail = {user}@{p.slug}.example\n"]
     return ("[core]\n" + "".join(f"\t{c}\n" for c in core)
@@ -58,7 +58,7 @@ def _json(p: Persona, key: str, obj: Any) -> bytes:
 
 
 def config_json(p: Persona) -> bytes:
-    pairs: List[Tuple[str, Any]] = [
+    pairs: list[tuple[str, Any]] = [
         (p.pick("k1", ["service", "app", "name", "product"]), p.word("svc")),
         (p.pick("k2", ["apiKey", "internalApiKey", "serviceKey", "clientSecret", "token"]), p.secrets["CONFIG"]),
         (p.pick("k3", ["region", "zone", "cluster", "site"]), p.word("reg", 1) + str(p.r("rn").randint(1, 9))),
@@ -72,7 +72,7 @@ def config_json(p: Persona) -> bytes:
 
 
 # Shown paths of the API; the handler serves them under any version.
-def _operations(p: Persona) -> List[Tuple[str, str, str, bool]]:
+def _operations(p: Persona) -> list[tuple[str, str, str, bool]]:
     v = f"/api/{p.api}"
     t = p.things
     return [
@@ -90,9 +90,9 @@ def openapi(p: Persona) -> bytes:
     ok = p.say("ok", "{OK|Success|Done|Fine|The result|Result}")
     no = p.say("no", "{Unauthorized|Not signed in|Token missing|No access|Denied}")
     scheme = p.pick("sch", ["bearer", "token", "bearerAuth", p.word("sch"), p.word("sch2")])
-    paths: Dict[str, Any] = {}
+    paths: dict[str, Any] = {}
     for path, method, summary, secured in p.shuffle("ops", _operations(p)):
-        op: Dict[str, Any] = {"summary": summary, "operationId": p.word("op" + path),
+        op: dict[str, Any] = {"summary": summary, "operationId": p.word("op" + path),
                               "tags": [p.pick("tag" + path, p.areas)],
                               "responses": {"200": {"description": ok}, "401": {"description": no}}}
         if secured:
@@ -107,7 +107,7 @@ def openapi(p: Persona) -> bytes:
 
 
 def robots(p: Persona) -> bytes:
-    lines = ["/admin", f"/api/{p.api}/admin/", "/.env", "/" + p.word("rb1"), f"/{p.word('rb2')}/", "/search", "/tmp/"]
+    lines = ["/admin", f"/api/{p.api}/admin/", "/.env", "/" + p.word("rb1"), f"/{p.word('rb2')}/", "/search", "/tmp/"]  # nosec B108 - a decoy path in robots.txt
     keep = p.shuffle("robots", lines)[:p.r("rbn").randint(3, 6)]
     if "/admin" not in keep:
         keep.append("/admin")
@@ -179,7 +179,7 @@ def error_json(p: Persona, kind: str) -> bytes:
     return _json(p, "error", doc)
 
 
-def error_text(p: Persona, status: int, plain: bool = False) -> Tuple[bytes, str]:
+def error_text(p: Persona, status: int, plain: bool = False) -> tuple[bytes, str]:
     """(body, content type) of an error page, in one of the shapes that common
     servers use, so an unknown path looks like any other site's."""
     phrase = {400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",

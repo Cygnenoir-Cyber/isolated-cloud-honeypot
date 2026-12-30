@@ -13,8 +13,8 @@ ACCT, REGION = "000000000000", "eu-north-1"
 
 
 def make(**kw):
-    base = dict(target="honeypot", method="GET", route="/", status=200, source_ip="203.0.113.9",
-                account=ACCT, region=REGION)
+    base = {"target": "honeypot", "method": "GET", "route": "/", "status": 200, "source_ip": "203.0.113.9",
+                "account": ACCT, "region": REGION}
     base.update(kw)
     return ca.record(**base)
 
@@ -122,8 +122,8 @@ def test_batcher_interval_once_per_minute_and_per_destination(file_validator):
     clock.t += 61
     keys = b.flush()
     assert len(keys) == 2
-    for name, files in written.items():
-        for key, body in files:
+    for files in written.values():
+        for _, body in files:
             doc = json.loads(gzip.decompress(body))
             file_validator.validate(doc)
     _, body_b = written["b"][0]

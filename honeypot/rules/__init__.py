@@ -11,7 +11,8 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import unquote_plus
 
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.json")
@@ -32,15 +33,17 @@ def _decoded(s: str) -> str:
 class Rules:
     def __init__(self, doc: Mapping[str, Any]) -> None:
         self.version: str = str(doc["version"])
-        self.rules: Dict[str, Dict[str, Any]] = {}
-        self._compiled: List[Tuple[Dict[str, Any], List[Tuple[str, Any]]]] = []
+        self.rules: dict[str, dict[str, Any]] = {}
+        self._compiled: list[tuple[dict[str, Any], list[tuple[str, Any]]]] = []
         for rule in doc["rules"]:
             if rule["id"] in self.rules:
                 raise ValueError("repeated rule id " + rule["id"])
             self.rules[rule["id"]] = rule
-            self._compiled.append((rule, [(m["field"], re.compile(m["regex"], re.I | re.S)) for m in rule["match"]]))
+            self._compiled.append(
+                (rule, [(m["field"], re.compile(m["regex"], re.IGNORECASE | re.DOTALL)) for m in rule["match"]])
+            )
 
-    def match(self, row: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    def match(self, row: Mapping[str, Any]) -> list[dict[str, Any]]:
         """[{"id", "version", "field", "match"}] for a stored row, in id order."""
         fields = _Fields(row)
         out = []
@@ -57,14 +60,14 @@ class Rules:
 class _Fields:
     def __init__(self, row: Mapping[str, Any]) -> None:
         self.row = row
-        self._cache: Dict[str, str] = {}
+        self._cache: dict[str, str] = {}
 
     def get(self, name: str) -> str:
         if name not in self._cache:
             self._cache[name] = self._make(name)[:FIELD_MAX * 4]
         return self._cache[name]
 
-    def _headers(self) -> List[Tuple[str, str]]:
+    def _headers(self) -> list[tuple[str, str]]:
         try:
             return [(str(k), str(v)) for k, v in json.loads(self.row.get("headers_json") or "[]")]
         except (ValueError, TypeError):
@@ -98,7 +101,7 @@ class _Fields:
         raise ValueError("unknown rule field " + name)
 
 
-_default: Optional[Rules] = None
+_default: Rules | None = None
 
 
 def load(path: str = PATH) -> Rules:

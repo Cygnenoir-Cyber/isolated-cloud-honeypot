@@ -6,6 +6,7 @@ import gzip
 import io
 import json
 import os
+import pathlib
 import sys
 import types
 
@@ -18,7 +19,7 @@ CENTRAL = "111111111111"
 
 
 def forwarder_source() -> str:
-    text = open(os.path.join(ROOT, "cloudformation", "honeypot.yaml"), encoding="utf-8").read()
+    text = pathlib.Path(os.path.join(ROOT, "cloudformation", "honeypot.yaml")).read_text(encoding="utf-8")
     start = text.rfind("\n", 0, text.index("# BEGIN FORWARDER")) + 1
     end = text.index("# END FORWARDER")
     lines = text[start:end].splitlines()
@@ -51,7 +52,7 @@ def fwd(monkeypatch):
     fake.client = lambda *a, **k: None
     monkeypatch.setitem(sys.modules, "boto3", fake)
     ns: dict = {}
-    exec(compile(forwarder_source(), "forwarder", "exec"), ns)  # noqa: S102 - our own template code
+    exec(compile(forwarder_source(), "forwarder", "exec"), ns)
     src = FakeS3({})
     dst = FakeS3({})
     ns["_src"], ns["_dst"] = src, dst
@@ -97,7 +98,7 @@ def test_rejects_anything_else(fwd, body):
 
 
 def test_ignores_other_prefixes(fwd):
-    ns, src, dst = fwd
+    ns, _src, _dst = fwd
     assert ns["handler"](event("cygne-app-logs/x.json.gz"), None) == {"forwarded": 0}
 
 

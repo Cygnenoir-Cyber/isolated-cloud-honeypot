@@ -12,7 +12,7 @@ shared intelligence platform. That platform does not accept reports yet, and
 before it becomes required.
 
 | `--reporting` | What happens |
-|---|---|
+| --- | --- |
 | `off` (default) | Nothing is created and nothing is shared. |
 | `dry-run` | A function in your account writes what a report would contain to `reports/preview/` in your own bucket, every 5 minutes. It has no platform address and no key, and sends nothing. |
 | `on` | Not available yet. |

@@ -3,14 +3,15 @@
 import gzip
 import json
 import os
+import pathlib
 import sys
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from honeypot import intel  # noqa: E402
-from scripts import build_lambda  # noqa: E402
+from honeypot import intel
+from scripts import build_lambda
 
 KEY = "a1b2c3d4e5" * 8
 
@@ -21,7 +22,7 @@ class FakeBucket:
         self.deleted = []
 
     def put(self, key, body, content_type="application/gzip"):
-        self.objects[key] = (body, '"%d"' % (len(body) + len(self.objects)))
+        self.objects[key] = (body, f'"{len(body) + len(self.objects)}"')
 
     def get(self, key, etag=None, *, missing_ok=False):
         if key not in self.objects:
@@ -85,7 +86,7 @@ def test_write_pending_only_when_needed():
     assert key == "intel/pending/i-1/100000.json"
     assert json.loads(b.objects[key][0]) == {"ips": {"203.0.113.7": 9, "198.51.100.2": 3}}
     assert store.calls == [(100000.0 - 86400, 100000.0 - 86400)]
-    big = FakeStore([("10.%d.%d.1" % (i // 250, i % 250), 1) for i in range(3000)])
+    big = FakeStore([(f"10.{i // 250}.{i % 250}.1", 1) for i in range(3000)])
     k2 = intel.write_pending(big, b, "i-1", 100001.0)
     assert len(json.loads(b.objects[k2][0])["ips"]) == 2000
 
@@ -114,7 +115,7 @@ def test_status_default():
 def test_build_intel_zip_reproducible(tmp_path):
     p1, s1 = build_lambda.build_intel_zip(str(tmp_path / "a"))
     p2, s2 = build_lambda.build_intel_zip(str(tmp_path / "b"))
-    assert s1 == s2 and open(p1, "rb").read() == open(p2, "rb").read()
+    assert s1 == s2 and pathlib.Path(p1).read_bytes() == pathlib.Path(p2).read_bytes()
     import zipfile
     with zipfile.ZipFile(p1) as zf:
         assert zf.namelist() == ["abuseipdb_intel.py"]

@@ -94,22 +94,38 @@ def test_grease():
     assert not fp.is_grease(0x0A1A) and not fp.is_grease(0x1301)
 
 
-@pytest.mark.parametrize("ua,cls,fam", [
-    ("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)", "ai_crawler", "gptbot"),
-    ("Mozilla/5.0 (compatible; ClaudeBot/1.0; +claudebot@anthropic.com)", "ai_crawler", "claudebot"),
-    ("Mozilla/5.0 (compatible) Claude-User/1.0", "ai_agent", "claude-user"),
-    ("Mozilla/5.0 (compatible; PerplexityBot/1.0)", "ai_crawler", "perplexitybot"),
-    ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/120.0 Safari/537.36", "automation", "headless-chrome"),
-    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "browser", "chrome"),
-    ("Mozilla/5.0 zgrab/0.x", "scanner", "zgrab"),
-    ("Nuclei - Open-source project (github.com/projectdiscovery/nuclei)", "scanner", "nuclei"),
-    ("Mozilla/5.0 (compatible; CensysInspect/1.1; +https://about.censys.io/)", "scanner", "censys"),
-    ("curl/8.5.0", "script", "curl"),
-    ("python-requests/2.32.3", "script", "python-requests"),
-    ("Go-http-client/1.1", "script", "go-http-client"),
-    (None, "none", "none"),
-    ("SomethingNew/1.0", "unknown", "unknown"),
-])
+@pytest.mark.parametrize(
+    "ua,cls,fam",
+    [
+        (
+            "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+            "ai_crawler",
+            "gptbot",
+        ),
+        ("Mozilla/5.0 (compatible; ClaudeBot/1.0; +claudebot@anthropic.com)", "ai_crawler", "claudebot"),
+        ("Mozilla/5.0 (compatible) Claude-User/1.0", "ai_agent", "claude-user"),
+        ("Mozilla/5.0 (compatible; PerplexityBot/1.0)", "ai_crawler", "perplexitybot"),
+        (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/120.0 Safari/537.36",
+            "automation",
+            "headless-chrome",
+        ),
+        (
+            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0 Safari/537.36"),
+            "browser",
+            "chrome",
+        ),
+        ("Mozilla/5.0 zgrab/0.x", "scanner", "zgrab"),
+        ("Nuclei - Open-source project (github.com/projectdiscovery/nuclei)", "scanner", "nuclei"),
+        ("Mozilla/5.0 (compatible; CensysInspect/1.1; +https://about.censys.io/)", "scanner", "censys"),
+        ("curl/8.5.0", "script", "curl"),
+        ("python-requests/2.32.3", "script", "python-requests"),
+        ("Go-http-client/1.1", "script", "go-http-client"),
+        (None, "none", "none"),
+        ("SomethingNew/1.0", "unknown", "unknown"),
+    ],
+)
 def test_user_agent_classes(ua, cls, fam):
     assert fp.classify_user_agent(ua) == (cls, fam)
 

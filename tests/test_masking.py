@@ -94,7 +94,7 @@ def test_json_bodies(doc):
 
 
 def test_json_duplicate_keys_and_numbers():
-    gone(req(body=('{"password":"%s","password":null}' % PW).encode()))
+    gone(req(body=(f'{{"password":"{PW}","password":null}}').encode()))
     r = req(body=b'{"pin": 90817263, "page": 7}')
     assert b"90817263" not in r.body and b"7" in r.body
 
@@ -116,11 +116,17 @@ def test_xmlrpc_positional_password():
            f"</param><param><value><string>{PW}</string></value></param></params></methodCall>")
     text = gone(req(path="/xmlrpc.php", body=one.encode(), ctype="text/xml"))
     assert "wp.getUsersBlogs" in text and "admin" in text
-    many = ("<methodCall><methodName>system.multicall</methodName><params><param><value><array><data>"
-            + "".join(f"<value><struct><member><name>methodName</name><value><string>wp.getUsersBlogs</string></value></member>"
-                      f"<member><name>params</name><value><array><data><value><array><data><value><string>admin</string>"
-                      f"</value><value><string>{p}</string></value></data></array></value></data></array></value>"
-                      f"</member></struct></value>" for p in (PW, "other.guess")) + "</data></array></value></param></params></methodCall>")
+    many = (
+        "<methodCall><methodName>system.multicall</methodName><params><param><value><array><data>"
+        + "".join(
+            f"<value><struct><member><name>methodName</name><value><string>wp.getUsersBlogs</string></value></member>"
+            f"<member><name>params</name><value><array><data><value><array><data><value><string>admin</string>"
+            f"</value><value><string>{p}</string></value></data></array></value></data></array></value>"
+            f"</member></struct></value>"
+            for p in (PW, "other.guess")
+        )
+        + "</data></array></value></param></params></methodCall>"
+    )
     assert "other.guess" not in gone(req(body=many.encode()))
 
 

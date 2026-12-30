@@ -6,9 +6,8 @@ not data centre locations. GovCloud, China and sovereign partitions are left
 out because the honeypot only deploys to commercial regions.
 """
 
-from typing import Dict, Tuple
 
-COORDS: Dict[str, Tuple[float, float]] = {
+COORDS: dict[str, tuple[float, float]] = {
     # North America
     "us-east-1": (39.04, -77.49),       # N. Virginia (Ashburn)
     "us-east-2": (39.96, -83.00),       # Ohio (Columbus)

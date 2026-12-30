@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import glob
 import gzip
 import hashlib
@@ -10,6 +11,7 @@ import html
 import http.client
 import json
 import os
+import pathlib
 import re
 import socket
 import sqlite3
@@ -193,7 +195,7 @@ def test_no_captured_password_reaches_disk(app):
     for root in (app.out, os.path.dirname(app.cfg.db_path)):
         for d, _, names in os.walk(root):
             for n in names:
-                data = open(long_path(os.path.join(d, n)), "rb").read()
+                data = pathlib.Path(long_path(os.path.join(d, n))).read_bytes()
                 data = gzip.decompress(data) if n.endswith(".gz") else data
                 assert pw.encode() not in data and b64.encode() not in data, n
                 seen += 1
@@ -208,7 +210,7 @@ def test_records_validate_and_map_correctly(app, file_validator):
     regional = [d for f, d in files.items() if "cygne-app-logs" in f]
     central = [d for f, d in files.items() if "outbox" in f]
     assert len(regional) == 1 and len(central) == 1
-    for f, doc in files.items():
+    for doc in files.values():
         file_validator.validate(doc)
     recs = regional[0]["Records"]
     by_route = {r["additionalEventData"]["cygne"]["route"]: r for r in recs}
@@ -225,7 +227,7 @@ def test_records_validate_and_map_correctly(app, file_validator):
     assert all(r["recipientAccountId"] == "000000000000" and r["awsRegion"] == "eu-north-1" for r in recs)
     assert all(r["recipientAccountId"] == "111111111111" and r["awsRegion"] == "us-east-1"
                for r in central[0]["Records"])
-    key = [f for f in files if "cygne-app-logs" in f][0]
+    key = next(f for f in files if "cygne-app-logs" in f)
     rel = os.path.relpath(key, os.path.join(app.out, "regional")).replace(os.sep, "/")
     assert cygne_access.KEY_RE.match(rel), rel
 
@@ -246,9 +248,9 @@ def test_operator_login_over_https(app, operator_secret, file_validator):
     # the password is never stored: not in SQLite, not in any log file
     files = flush_and_load(app)
     for f in glob.glob(os.path.join(app.out, "**", "*.gz"), recursive=True):
-        assert operator_secret["password"].encode() not in gzip.decompress(open(long_path(f), "rb").read())
+        assert operator_secret["password"].encode() not in gzip.decompress(pathlib.Path(long_path(f)).read_bytes())
     for f in glob.glob(app.cfg.db_path + "*"):
-        assert operator_secret["password"].encode() not in open(f, "rb").read()
+        assert operator_secret["password"].encode() not in pathlib.Path(f).read_bytes()
     ok = [r for d in files.values() for r in d["Records"]
           if r["additionalEventData"]["cygne"].get("auth") == "ok"
           and r["additionalEventData"]["cygne"]["route"] == "/login"]
@@ -257,11 +259,18 @@ def test_operator_login_over_https(app, operator_secret, file_validator):
     # logout needs the console CSRF token
     r, d = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
     tok = re.search(rb'name="csrf" value="([^"]+)"', d).group(1).decode()
-    r, _ = req(app, "POST", "/logout", "csrf=" + "C" * 43,
-               {"Cookie": app.persona.session_cookie + "=" + sid, "Content-Type": "application/x-www-form-urlencoded"}, tls=True)
+    r, _ = req(
+        app,
+        "POST",
+        "/logout",
+        "csrf=" + "C" * 43,
+        {"Cookie": app.persona.session_cookie + "=" + sid, "Content-Type": "application/x-www-form-urlencoded"},
+        tls=True,
+    )
     assert r.status == 403
     r, _ = req(app, "POST", "/logout", "csrf=" + tok,
-               {"Cookie": app.persona.session_cookie + "=" + sid, "Content-Type": "application/x-www-form-urlencoded"}, tls=True)
+               {"Cookie": app.persona.session_cookie + "=" + sid,
+                "Content-Type": "application/x-www-form-urlencoded"}, tls=True)
     assert r.status == 303
     r, _ = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
     assert r.status == 404
@@ -314,7 +323,9 @@ def test_console_escapes_captured_data(app, operator_secret):
     r, d = req(app, "GET", "/console", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
     assert r.status == 200 and b"<script>alert" not in d and b"<img src=x" not in d
     assert b"&lt;img%20src=x%20onerror=alert(1)&gt;" in d
-    r, d = req(app, "GET", "/console/ip/127.0.0.1", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True)
+    r, d = req(
+        app, "GET", "/console/ip/127.0.0.1", headers={"Cookie": app.persona.session_cookie + "=" + sid}, tls=True
+    )
     assert r.status == 200 and b"<script>alert" not in d
     assert b"&lt;script&gt;alert(1)&lt;/script&gt;" in d
 
@@ -376,10 +387,8 @@ def test_plain_http_on_tls_port_and_tls_on_http_port(app):
 def test_failed_tls_handshake_is_recorded(app):
     s = socket.create_connection(("127.0.0.1", app.https_port), timeout=5)
     s.sendall(b"\x16\x03\x01\x00\x10" + b"\x01\x00\x00\x0c" + b"\x00" * 12)
-    try:
+    with contextlib.suppress(OSError):
         s.recv(100)
-    except OSError:
-        pass
     s.close()
     conns = rows(app, "SELECT * FROM connections")
     assert any(c["kind"] == "tls_error" for c in conns)
@@ -391,7 +400,7 @@ def test_capture_export(app):
     keys = app.export_captures()
     assert keys and all(k.startswith("captures/i-test/") for k in keys)
     path = os.path.join(app.out, "regional", *keys[0].split("/"))
-    lines = gzip.decompress(open(long_path(path), "rb").read()).decode().splitlines()
+    lines = gzip.decompress(pathlib.Path(long_path(path)).read_bytes()).decode().splitlines()
     item = json.loads(lines[0])
     assert item["record_kind"] == "requests" and item["route"] == "/robots.txt"
     assert isinstance(item["headers"], list)

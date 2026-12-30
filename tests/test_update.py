@@ -28,7 +28,7 @@ class Git:
         if self.fail and a[0] == self.fail:
             return 1, "boom"
         if a[0] in ("merge", "checkout", "switch"):
-            with open(os.path.join(self.root, "honeypot", "__init__.py"), "w") as fh:
+            with open(os.path.join(self.root, "honeypot", "__init__.py"), "w", encoding="utf-8") as fh:
                 fh.write('__version__ = "1.1.0"\n')
         return 0, ""
 

@@ -11,7 +11,7 @@ tests/test_persona.py compares pairs of installs for shared strings.
 from __future__ import annotations
 
 import html
-from typing import Any, Dict, List, Sequence, Tuple
+from collections.abc import Sequence
 
 from .persona import Persona
 
@@ -42,7 +42,7 @@ def css(p: Persona) -> bytes:
 
     c = {k: "." + p.cls(k) for k in ("wrap", "nav", "logo", "links", "btn", "main", "hero", "lead", "grid", "card", "code",
                                      "small", "row", "err", "form", "tier", "ok", "foot", "band")}
-    rules: List[Tuple[str, Dict[str, str]]] = [
+    rules: list[tuple[str, dict[str, str]]] = [
         ("body", {"margin": "0", "font-family": font, "font-size": px(14, 18), "line-height": f"1.{r.randint(4, 75)}",
                   "color": ink, "background": r.choice(("#fff", "#fefefe", soft))}),
         ("a", {"color": accent, "text-decoration": r.choice(("none", "underline"))}),
@@ -98,7 +98,7 @@ def css(p: Persona) -> bytes:
 _BLOCKS = ("div", "section", "article", "main", "aside")
 
 
-def _tag(p: Persona, name: str, role: str, inner: str, attrs: Sequence[Tuple[str, str]] = ()) -> str:
+def _tag(p: Persona, name: str, role: str, inner: str, attrs: Sequence[tuple[str, str]] = ()) -> str:
     if name in ("div", "section"):
         name = p.pick("tag:" + role, _BLOCKS)
     items = p.shuffle("at:" + role, [("class", p.cls(role))] + list(attrs)
@@ -224,7 +224,7 @@ def docs(p: Persona) -> bytes:
 
 def status(p: Persona) -> bytes:
     up = p.say("s1", "{Up|Operational|Online|OK|Normal|Running}")
-    comps = p.shuffle("scomp", p.areas + ["API", "Web app", "Sign in", "Email"])[:p.r("sn").randint(4, 8)]
+    comps = p.shuffle("scomp", [*p.areas, "API", "Web app", "Sign in", "Email"])[:p.r("sn").randint(4, 8)]
     rows = "".join(_tag(p, "div", "row", f"<span>{e(c)}</span>" + _tag(p, "span", "ok", up)) for c in comps)
     banner = p.say("s2", "{All|Every} {systems|services|parts} {are|look} {up|fine|well|healthy|normal}")
     pct = f"{99 + p.r('pct').randint(80, 99) / 100:.2f}%"

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Update a deployed honeypot to the latest source, keeping captured history.
 
-    python scripts/update.py --stack honeypot --region eu-north-1 [--profile NAME] [--ref TAG] [--yes] [deploy.py options]
+    python scripts/update.py --stack honeypot --region eu-north-1 [--profile NAME] [--ref TAG] [--yes]
+                             [deploy.py options]
 
 Fetches the latest source with git, shows what changed, then runs
 scripts/deploy.py with the same arguments. The new instance reloads captured
@@ -15,21 +16,22 @@ import argparse
 import importlib.util
 import os
 import re
-import subprocess
+import subprocess  # nosec B404 - fixed commands, no shell
 import sys
-from typing import Callable, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Callable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLONE_URL = "https://github.com/Cygnenoir-Cyber/isolated-cloud-honeypot.git"
 
 # runner(args, cwd) -> (returncode, stdout)
-Runner = Callable[[Sequence[str], str], Tuple[int, str]]
+Runner = Callable[[Sequence[str], str], tuple[int, str]]
 
 
-def run_git(args: Sequence[str], cwd: str) -> Tuple[int, str]:
+def run_git(args: Sequence[str], cwd: str) -> tuple[int, str]:
     try:
-        p = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        p = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE,  # nosec B603, B607
+                           stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", check=False)
     except OSError:
         return 127, ""
     return p.returncode, p.stdout
@@ -44,7 +46,7 @@ def read_version(root: str) -> str:
     return m.group(1) if m else "unknown"
 
 
-def _vkey(v: str) -> Tuple[int, ...]:
+def _vkey(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", v)[:4])
 
 
@@ -64,7 +66,7 @@ def changelog_between(text: str, old: str, new: str) -> str:
     return "\n\n".join(out)
 
 
-def load_deploy_main(root: str) -> Callable[[List[str]], int]:
+def load_deploy_main(root: str) -> Callable[[list[str]], int]:
     """Load scripts/deploy.py fresh from disk (it may have just changed)."""
     scripts = os.path.join(root, "scripts")
     if scripts not in sys.path:
@@ -84,8 +86,8 @@ def fail(msg: str) -> int:
     return 1
 
 
-def main(argv: Optional[List[str]] = None, runner: Optional[Runner] = None,
-         deploy_main: Optional[Callable[[List[str]], int]] = None, root: str = ROOT,
+def main(argv: list[str] | None = None, runner: Runner | None = None,
+         deploy_main: Callable[[list[str]], int] | None = None, root: str = ROOT,
          ask: Callable[[str], str] = input) -> int:
     ap = argparse.ArgumentParser(description="Update a deployed honeypot to the latest source.",
                                  epilog="Any other option is passed to scripts/deploy.py unchanged.")
@@ -146,10 +148,9 @@ def main(argv: Optional[List[str]] = None, runner: Optional[Runner] = None,
     else:
         print("Already up to date.")
 
-    if not args.yes:
-        if ask("Deploy this version now? [y/N] ").strip().lower() not in ("y", "yes"):
-            print("Stopped before deploying.")
-            return 1
+    if not args.yes and ask("Deploy this version now? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Stopped before deploying.")
+        return 1
 
     dargs = ["--stack", args.stack, "--region", args.region]
     if args.profile:

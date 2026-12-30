@@ -15,7 +15,7 @@ from honeypot.server import App
 from honeypot.store import Store
 
 SITE = "Acme Data Exchange"
-FORBIDDEN = re.compile(r"honeypot|cygne|/console/assets/", re.I)
+FORBIDDEN = re.compile(r"honeypot|cygne|/console/assets/", re.IGNORECASE)
 PUBLIC = ["/", "/pricing", "/docs", "/status", "/login", "/assets/site.css", "/robots.txt",
           "/sitemap.xml", "/llms.txt", "/openapi.json", "/.env", "/.git/config", "/config.json",
           "/api/v1/status", "/api/v1/users", "/api/v1/keys", "/graphql", "/admin",

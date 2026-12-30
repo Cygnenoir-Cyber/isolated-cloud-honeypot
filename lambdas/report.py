@@ -67,7 +67,7 @@ def _missing(exc):
 def _get_json(key):
     try:
         raw = _s3().get_object(Bucket=_env("BUCKET"), Key=key)["Body"].read()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if _missing(exc):
             return {}
         raise
@@ -101,7 +101,7 @@ def identity(status):
 
 def new_keys(state, until):
     """Capture files after the cursor, oldest first, written before until."""
-    base = "captures/%s/" % _env("INSTANCE_ID")
+    base = "captures/{}/".format(_env("INSTANCE_ID"))
     args = {"Bucket": _env("BUCKET"), "Prefix": base, "StartAfter": state["cursor"]}
     keys = []
     for _ in range(10):  # the cursor is at most three days back: a few thousand files
@@ -165,7 +165,7 @@ def event(row, found, rs):
 
 def add_rollup(state, row, found):
     hour = int(float(row["ts"]) // 3600 * 3600)
-    key = "%d|%s|%d" % (hour, row["src_ip"], port_of(row))
+    key = f"{hour}|{row['src_ip']}|{port_of(row)}"
     r = state["rollups"].get(key)
     if r is None:
         if len(state["rollups"]) >= MAX_ROLLUPS:
@@ -229,7 +229,7 @@ def finish(items, sessions, flt, held):
         item["source_ip"] = source
         if session:
             item["session_sha256"] = hashlib.sha256(
-                ("%s|%s|%s" % (_env("SENSOR_ID"), session, source)).encode("utf-8")).hexdigest()
+                ("{}|{}|{}".format(_env("SENSOR_ID"), session, source)).encode("utf-8")).hexdigest()
         item["sha256"] = hashlib.sha256(canonical(item)).hexdigest()
         out.append(item)
     return out
@@ -243,7 +243,7 @@ def visitor_text(item):
 def handler(event_, context):
     now = _now()
     t0 = time.monotonic()
-    status = _get_json("status/%s.json" % _env("INSTANCE_ID"))
+    status = _get_json("status/{}.json".format(_env("INSTANCE_ID")))
     if not status.get("identity"):
         print(json.dumps({"skipped": "the sensor has not said yet which names it uses"}))
         return {"written": 0}
@@ -252,7 +252,7 @@ def handler(event_, context):
         # A new sensor, or reporting was just switched on: start from now.
         start = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
         state = {"instance": _env("INSTANCE_ID"), "since": now, "recent": [], "rollups": {}, "held": {},
-                 "cursor": "captures/%s/%s" % (_env("INSTANCE_ID"), start.strftime("%Y/%m/%d/")),
+                 "cursor": "captures/{}/{}".format(_env("INSTANCE_ID"), start.strftime("%Y/%m/%d/")),
                  "sequence": state.get("sequence", 0), "previous": state.get("previous", ""),
                  "day": state.get("day", ""), "sent_today": state.get("sent_today", 0)}
     today = time.strftime("%Y-%m-%d", time.gmtime(now))
@@ -310,7 +310,7 @@ def handler(event_, context):
         body = canonical(report)
         # The key depends on the sequence only: a run that fails after this
         # write is repeated under the same name, so nothing is sent twice.
-        _put("%s%08d.json" % (PREVIEW_PREFIX, state["sequence"]), body)
+        _put(f"{PREVIEW_PREFIX}{state['sequence']:08d}.json", body)
         state["previous"] = hashlib.sha256(body).hexdigest()
         state["held"] = {}
     _put(STATE_KEY, canonical(state))
@@ -322,5 +322,5 @@ def advance(state):
     """Move the cursor to the start of the day before the newest file read."""
     days = sorted({re.search(r"/(\d{4}/\d{2}/\d{2})/", k).group(1) for k in state["recent"]})
     if len(days) > 2:
-        state["cursor"] = "captures/%s/%s/" % (state["instance"], days[-2])
+        state["cursor"] = "captures/{}/{}/".format(state["instance"], days[-2])
         state["recent"] = [k for k in state["recent"] if k > state["cursor"]]

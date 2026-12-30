@@ -12,7 +12,9 @@ from __future__ import annotations
 import ipaddress
 import mmap
 import struct
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
+
+from typing_extensions import Self
 
 METADATA_MARKER = b"\xab\xcd\xefMaxMind.com"
 DATA_SEPARATOR = 16
@@ -28,7 +30,7 @@ class _Decoder:
         self.buf = buf
         self.base = base  # file offset of the first byte pointers are relative to
 
-    def decode(self, offset: int, depth: int = 0) -> Tuple[Any, int]:
+    def decode(self, offset: int, depth: int = 0) -> tuple[Any, int]:
         """Decode the value at `offset` (relative to base); return (value, next offset)."""
         if depth > MAX_DEPTH:
             raise MmdbError("data nesting too deep")
@@ -72,7 +74,7 @@ class _Decoder:
         if typ == 14:  # boolean: value lives in the size field
             return size != 0, pos - self.base
         if typ == 7:  # map
-            out: Dict[Any, Any] = {}
+            out: dict[Any, Any] = {}
             off = pos - self.base
             for _ in range(size):
                 key, off = self.decode(off, depth + 1)
@@ -110,17 +112,17 @@ class _Decoder:
             if size < 4:
                 return int.from_bytes(raw, "big"), end
             return int.from_bytes(raw, "big", signed=True), end
-        raise MmdbError("unknown data type %d" % typ)
+        raise MmdbError(f"unknown data type {typ}")
 
 
 class Reader:
     def __init__(self, path: str) -> None:
-        self._file = open(path, "rb")
+        self._file = open(path, "rb")  # noqa: SIM115 - closed by close()
         try:
             self._buf = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
-        except (ValueError, OSError):
+        except (ValueError, OSError) as exc:
             self._file.close()
-            raise MmdbError("cannot map %s (empty file?)" % path)
+            raise MmdbError(f"cannot map {path} (empty file?)") from exc
         try:
             self._init()
         except Exception:
@@ -141,7 +143,7 @@ class Reader:
             self.record_size = int(meta["record_size"])
             self.ip_version = int(meta["ip_version"])
         except KeyError as exc:
-            raise MmdbError("metadata missing %s" % exc)
+            raise MmdbError(f"metadata missing {exc}") from exc
         if self.record_size not in (24, 28, 32) or self.ip_version not in (4, 6):
             raise MmdbError("unsupported database")
         self.metadata = meta
@@ -150,7 +152,7 @@ class Reader:
         if self._tree_size + DATA_SEPARATOR > idx:
             raise MmdbError("search tree larger than file")
         self._decoder = _Decoder(buf, self._tree_size + DATA_SEPARATOR)
-        self._v4_start: Optional[int] = None
+        self._v4_start: int | None = None
 
     def close(self) -> None:
         try:
@@ -158,10 +160,10 @@ class Reader:
         finally:
             self._file.close()
 
-    def __enter__(self) -> "Reader":
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
     def _record(self, node: int, bit: int) -> int:
@@ -190,7 +192,7 @@ class Reader:
             self._v4_start = node
         return self._v4_start
 
-    def get(self, ip: str) -> Optional[Dict[str, Any]]:
+    def get(self, ip: str) -> dict[str, Any] | None:
         """Return the record for `ip` or None. Raises ValueError for a bad address."""
         addr = ipaddress.ip_address(ip)
         if addr.version == 6 and addr.ipv4_mapped is not None:
@@ -198,10 +200,7 @@ class Reader:
         packed = addr.packed
         if addr.version == 6 and self.ip_version == 4:
             return None
-        if addr.version == 4:
-            node = self._ipv4_start()
-        else:
-            node = 0
+        node = self._ipv4_start() if addr.version == 4 else 0
         bits = len(packed) * 8
         i = 0
         while i < bits and node < self.node_count:

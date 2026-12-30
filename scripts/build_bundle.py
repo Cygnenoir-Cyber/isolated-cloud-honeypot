@@ -20,11 +20,10 @@ import hashlib
 import io
 import json
 import os
-import subprocess
+import subprocess  # nosec B404 - fixed commands, no shell
 import sys
 import tarfile
 import tempfile
-from typing import Dict, List, Tuple
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = os.path.join(ROOT, "deploy", "instance-wheels.lock")
@@ -33,8 +32,8 @@ APP_FILES_GLOB = ("honeypot",)
 DEPLOY_FILES = ("deploy/install.sh", "deploy/honeypot.service")
 
 
-def read_lock(path: str = LOCK) -> Dict[str, Dict[str, str]]:
-    out: Dict[str, Dict[str, str]] = {a: {} for a in PLATFORMS}
+def read_lock(path: str = LOCK) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {a: {} for a in PLATFORMS}
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -53,21 +52,44 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def download_wheels(dest: str, lock: Dict[str, Dict[str, str]]) -> None:
+def download_wheels(dest: str, lock: dict[str, dict[str, str]]) -> None:
     for arch, platform in PLATFORMS.items():
         d = os.path.join(dest, arch)
         os.makedirs(d, exist_ok=True)
         pins = sorted({n.split("-")[0].replace("_", "-") + "==" + n.split("-")[1]
                        for n in lock[arch]})
-        subprocess.run([sys.executable, "-m", "pip", "download", "--quiet", "--no-deps",
-                        "--only-binary=:all:", "--platform", platform, "--python-version", "3.9",
-                        "--implementation", "cp", "--abi", "cp39", "--abi", "abi3", "--abi", "none",
-                        "-d", d] + pins, check=True)
+        subprocess.run(  # nosec B603 - fixed command, no shell
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "download",
+                "--quiet",
+                "--no-deps",
+                "--only-binary=:all:",
+                "--platform",
+                platform,
+                "--python-version",
+                "3.9",
+                "--implementation",
+                "cp",
+                "--abi",
+                "cp39",
+                "--abi",
+                "abi3",
+                "--abi",
+                "none",
+                "-d",
+                d,
+                *pins,
+            ],
+            check=True,
+        )
 
 
-def verify_wheels(src: str, lock: Dict[str, Dict[str, str]]) -> List[Tuple[str, str]]:
+def verify_wheels(src: str, lock: dict[str, dict[str, str]]) -> list[tuple[str, str]]:
     """[(arcname, path)] of locked wheels; raises on a missing or changed file."""
-    files: List[Tuple[str, str]] = []
+    files: list[tuple[str, str]] = []
     for arch, wheels in lock.items():
         for name, sha in sorted(wheels.items()):
             path = os.path.join(src, arch, name)
@@ -80,8 +102,8 @@ def verify_wheels(src: str, lock: Dict[str, Dict[str, str]]) -> List[Tuple[str, 
     return files
 
 
-def app_files() -> List[Tuple[str, str]]:
-    files: List[Tuple[str, str]] = []
+def app_files() -> list[tuple[str, str]]:
+    files: list[tuple[str, str]] = []
     for top in APP_FILES_GLOB:
         for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, top)):
             dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
@@ -95,7 +117,7 @@ def app_files() -> List[Tuple[str, str]]:
     return files
 
 
-def build_tar(entries: List[Tuple[str, str]]) -> bytes:
+def build_tar(entries: list[tuple[str, str]]) -> bytes:
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
         for arcname, path in sorted(entries):

@@ -8,6 +8,7 @@ The key is read from S3 and sent only in the request header. It is never
 logged, returned or written anywhere else.
 """
 
+import contextlib
 import gzip
 import json
 import logging
@@ -80,7 +81,7 @@ def _missing(exc, key=None):
 def _get(key):
     try:
         return _s3().get_object(Bucket=_bucket(), Key=key)["Body"].read()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if _missing(exc, key):
             return None
         raise
@@ -126,17 +127,15 @@ def _check(key, ip):
             data = json.loads(resp.read().decode("utf-8"))["data"]
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            raise Stop("key_rejected", "HTTP %d" % exc.code)
+            raise Stop("key_rejected", f"HTTP {exc.code}") from exc
         if exc.code == 429:
             wait = 3600.0
-            try:
+            with contextlib.suppress(TypeError, ValueError, AttributeError):
                 wait = float(exc.headers.get("Retry-After"))
-            except (TypeError, ValueError, AttributeError):
-                pass
-            raise Stop("rate_limited", "HTTP 429", _now() + max(1.0, wait))
-        raise Stop("error", "HTTP %d" % exc.code)
+            raise Stop("rate_limited", "HTTP 429", _now() + max(1.0, wait)) from exc
+        raise Stop("error", f"HTTP {exc.code}") from exc
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
-        raise Stop("error", "request failed: " + exc.__class__.__name__)
+        raise Stop("error", "request failed: " + exc.__class__.__name__) from exc
     return {
         "score": int(data.get("abuseConfidenceScore") or 0),
         "total_reports": int(data.get("totalReports") or 0),

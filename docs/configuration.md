@@ -6,7 +6,7 @@ the stack's current value, or the default on the first run.
 ## Flags
 
 | Flag | Parameter | Default | Meaning |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `--stack` | (stack name) | required | CloudFormation stack name. |
 | `--region` | (stack region) | required | Where to run. Pick a region nothing else of yours uses. |
 | `--profile` | (AWS CLI) | `AWS_PROFILE`, then default | AWS CLI profile to deploy with. |
@@ -37,7 +37,7 @@ the stack's current value, or the default on the first run.
 ## Parameters without a flag
 
 | Parameter | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `S3PrefixListId` | looked up | The region's S3 managed prefix list, used for the egress rule. |
 | `VpcCidr`, `SubnetCidr`, `AzIndex` | random `10.x.y.0/24`, `0` | Network layout, chosen on the first run. |
 | `SensorId` | set by the script | Random ID that stands in for this sensor in reports. |

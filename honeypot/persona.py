@@ -17,7 +17,8 @@ import hashlib
 import random
 import re
 import sys
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from collections.abc import Iterable, Sequence
+from typing import Any
 from urllib.parse import quote, unquote
 
 SEED_RE = re.compile(r"^[A-Za-z0-9]{8,64}$")
@@ -31,18 +32,33 @@ _FIRST = ("Maya Jonas Priya Tomas Elena Farid Nora Luca Aisha Pavel Ines Marcus 
           "Henrik Lucia Kofi Mina Oscar Tara Emil Zoe Hugo Leila Anton Rosa").split()
 
 # (things, record, metric, areas)
-_THEMES: List[Tuple[str, str, str, Sequence[str]]] = [
+_THEMES: list[tuple[str, str, str, Sequence[str]]] = [
     ("shipments", "container", "transit days", ("Tracking", "Carriers", "Customs", "Warehouses", "Routing", "Claims")),
     ("invoices", "ledger entry", "days to pay", ("Billing", "Tax", "Approvals", "Vendors", "Payouts", "Statements")),
     ("bookings", "reservation", "occupancy", ("Calendars", "Guests", "Rates", "Channels", "Housekeeping", "Reviews")),
     ("lab samples", "assay", "turnaround", ("Intake", "Plates", "Results", "Protocols", "Freezers", "Couriers")),
     ("work orders", "job sheet", "first-fix rate", ("Dispatch", "Crews", "Parts", "Assets", "Safety", "Surveys")),
-    ("meter readings", "interval read", "load factor", ("Meters", "Tariffs", "Outages", "Forecasts", "Sites", "Export")),
-    ("candidates", "application", "time to hire", ("Sourcing", "Interviews", "Offers", "Referrals", "Pipelines", "Forms")),
+    (
+        "meter readings",
+        "interval read",
+        "load factor",
+        ("Meters", "Tariffs", "Outages", "Forecasts", "Sites", "Export"),
+    ),
+    (
+        "candidates",
+        "application",
+        "time to hire",
+        ("Sourcing", "Interviews", "Offers", "Referrals", "Pipelines", "Forms"),
+    ),
     ("harvest lots", "field log", "yield", ("Fields", "Sensors", "Irrigation", "Storage", "Grading", "Traceability")),
     ("support tickets", "conversation", "reply time", ("Inbox", "Macros", "Queues", "Surveys", "Escalations", "Voice")),
     ("policies", "claim file", "loss ratio", ("Quotes", "Underwriting", "Claims", "Renewals", "Brokers", "Documents")),
-    ("course credits", "transcript", "completion rate", ("Enrolment", "Timetables", "Grades", "Faculty", "Exams", "Library")),
+    (
+        "course credits",
+        "transcript",
+        "completion rate",
+        ("Enrolment", "Timetables", "Grades", "Faculty", "Exams", "Library"),
+    ),
     ("spare parts", "stock line", "fill rate", ("Catalogue", "Suppliers", "Reorders", "Returns", "Pricing", "Bins")),
 ]
 
@@ -74,7 +90,7 @@ class Persona:
         self.site = site_name or (self.brand + self.pick("suffix", ["", " " + self.pick("sfx", _SUFFIX)]))
         self.slug = re.sub(r"[^a-z0-9]+", "", self.site.lower()) or self.brand.lower()
         self.things, self.record, self.metric, areas = self.pick("theme", _THEMES)
-        self.areas: List[str] = self.shuffle("areas", areas)
+        self.areas: list[str] = self.shuffle("areas", areas)
         self.year = self.r("year").randint(2021, 2026)
         r = self.r("version")
         self.version = f"{r.randint(1, 9)}.{r.randint(0, 24)}.{r.randint(0, 19)}"
@@ -87,23 +103,23 @@ class Persona:
         self.password_hint = (r.randint(6, 10), r.choice((12, 14, 15, 16, 18, 20, 24)))
         self.css_path = "/{}/{}.css".format(
             self.pick("cssdir", ["static", "assets", "css", "dist", "public", "build", "_app", "media"]),
-            self.word("cssfile") + self.pick("csshash", ["", "." + "%08x" % self.r("ch").getrandbits(32)]))
+            self.word("cssfile") + self.pick("csshash", ["", "." + "{:08x}".format(self.r("ch").getrandbits(32))]))
         # Cookie names of the sign-in page. __Host- keeps them HTTPS-only.
         self.pre_cookie = "__Host-" + self.word("ck1")
         self.session_cookie = "__Host-" + self.word("ck2") + "s"
-        self.secrets: Dict[str, str] = {lab: self._secret(lab) for lab in SECRET_LABELS}
+        self.secrets: dict[str, str] = {lab: self._secret(lab) for lab in SECRET_LABELS}
         self._by_value = {v: k for k, v in self.secrets.items()}
-        self._classes: Dict[str, str] = {}
-        self.pages: Dict[str, bytes] = {}  # rendered documents, by name
+        self._classes: dict[str, str] = {}
+        self.pages: dict[str, bytes] = {}  # rendered documents, by name
 
     # -- deterministic randomness ---------------------------------------------
     def r(self, key: str) -> random.Random:
-        return random.Random(hashlib.sha256((self.seed + "|" + key).encode()).digest())
+        return random.Random(hashlib.sha256((self.seed + "|" + key).encode()).digest())  # nosec B311 - seeded decoy text, not a key
 
     def pick(self, key: str, options: Sequence[Any]) -> Any:
         return self.r(key).choice(list(options))
 
-    def shuffle(self, key: str, items: Iterable[Any]) -> List[Any]:
+    def shuffle(self, key: str, items: Iterable[Any]) -> list[Any]:
         out = list(items)
         self.r(key).shuffle(out)
         return out
@@ -126,7 +142,9 @@ class Persona:
     def cls(self, role: str) -> str:
         """This install's CSS class name for a role."""
         if role not in self._classes:
-            self._classes[role] = self.word("c:" + role) + self.pick("cs:" + role, ["", "-" + self.word("d:" + role, 1)])
+            self._classes[role] = self.word("c:" + role) + self.pick(
+                "cs:" + role, ["", "-" + self.word("d:" + role, 1)]
+            )
         return self._classes[role]
 
     # -- planted secrets --------------------------------------------------------
@@ -144,7 +162,7 @@ class Persona:
                 text = text.replace(form, "planted:" + label)
         return text
 
-    def find_secret(self, texts: Iterable[str]) -> Optional[str]:
+    def find_secret(self, texts: Iterable[str]) -> str | None:
         """The label of the first planted secret in any of these texts, as sent,
         percent-encoded or inside base64."""
         for t in texts:
@@ -166,7 +184,7 @@ class Persona:
         return None
 
     # -- people and hosts -----------------------------------------------------
-    def users(self) -> List[Dict[str, Any]]:
+    def users(self) -> list[dict[str, Any]]:
         r = self.r("users")
         roles = self.pick("roles", [("admin", "viewer", "editor"), ("owner", "member", "guest"),
                                     ("superuser", "analyst", "operator"), ("root", "staff", "readonly")])
@@ -184,7 +202,7 @@ class Persona:
                                        f"{role}{self.r('hx' + role).randint(1, 40)}"]) + f".{self.slug}.internal"
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 2 or args[0] != "--cert-name":
         print("usage: python3 -m honeypot.persona --cert-name SEED", file=sys.stderr)

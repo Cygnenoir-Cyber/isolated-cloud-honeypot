@@ -12,6 +12,7 @@ import sys
 import time
 import types
 import urllib.parse
+from typing import ClassVar
 
 import pytest
 
@@ -26,7 +27,7 @@ NOW = 1_800_000_000.0
 
 # -- C1: the Lambda, with S3 answering 403 for missing objects ----------------
 class AccessDenied(Exception):
-    response = {"Error": {"Code": "AccessDenied"},
+    response: ClassVar = {"Error": {"Code": "AccessDenied"},
                 "ResponseMetadata": {"HTTPStatusCode": 403}}
 
 
@@ -115,7 +116,7 @@ def test_lambda_validate_fresh_stack_403_state(lam):
 
 
 def test_lambda_run_fresh_stack_403_everything(lam):
-    mod, store, calls = lam
+    mod, store, _calls = lam
     store.objects["intel/config/abuseipdb.json"] = json.dumps(
         {"key": KEY, "saved_at": 5.0}).encode()
     store.objects["intel/pending/i-1/1.json"] = json.dumps({"ips": {"203.0.113.9": 3}}).encode()
@@ -185,11 +186,12 @@ def test_s3bucket_get_missing_ok():
 
 def _prefix_page(prefixes, token=""):
     ns = "http://s3.amazonaws.com/doc/2006-03-01/"
-    body = "".join("<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>" % p for p in prefixes)
-    tok = "<NextContinuationToken>%s</NextContinuationToken>" % token if token else ""
-    return ('<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="%s">'
-            "<IsTruncated>%s</IsTruncated>%s%s</ListBucketResult>"
-            % (ns, "true" if token else "false", tok, body)).encode()
+    body = "".join(f"<CommonPrefixes><Prefix>{p}</Prefix></CommonPrefixes>" for p in prefixes)
+    tok = f"<NextContinuationToken>{token}</NextContinuationToken>" if token else ""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="{}">'
+        "<IsTruncated>{}</IsTruncated>{}{}</ListBucketResult>".format(ns, "true" if token else "false", tok, body)
+    ).encode()
 
 
 def test_s3bucket_list_prefixes_follows_tokens():
@@ -202,7 +204,7 @@ def test_s3bucket_list_prefixes_follows_tokens():
 
 
 def test_s3bucket_list_prefixes_page_cap_and_error():
-    b, seen = _bucket([(200, {}, _prefix_page(["p%d/" % i], "t%d" % i))
+    b, seen = _bucket([(200, {}, _prefix_page([f"p{i}/"], f"t{i}"))
                        for i in range(s3.LIST_MAX_PAGES + 5)])
     assert len(b.list_prefixes("captures/")) == s3.LIST_MAX_PAGES
     assert len(seen) == s3.LIST_MAX_PAGES
@@ -219,7 +221,6 @@ class MissingOkBucket:
         self.asked.append((key, missing_ok))
         if not missing_ok:
             raise OSError("S3 GET 403")
-        return None
 
 
 class PlainBucket:
@@ -230,7 +231,6 @@ class PlainBucket:
 
     def get(self, key, etag=None):
         self.asked.append(key)
-        return None
 
 
 class MetaStore:

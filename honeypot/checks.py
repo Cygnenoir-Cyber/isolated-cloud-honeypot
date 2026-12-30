@@ -16,7 +16,8 @@ import json
 import re
 import secrets
 import threading
-from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Tuple
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from .masking import EMAIL_RE
 
@@ -26,7 +27,7 @@ PRIVATE = "test_password"
 SESSION_GAP_S = 1800.0
 SESSION_MAX = 20000
 
-_TYPES: Dict[str, Any] = {
+_TYPES: dict[str, Any] = {
     "ts": (int, float), "listener": str, "src_ip": str, "status": int, "auth": str, "route": str,
     "headers_json": str, "session_id": str, "rules_json": str, "rules_version": str,
 }
@@ -53,7 +54,7 @@ class Seen:
     """The last few thousand record hashes, to spot a repeated record."""
 
     def __init__(self, size: int = 20000) -> None:
-        self._order: Deque[str] = collections.deque()
+        self._order: collections.deque[str] = collections.deque()
         self._set: set = set()
         self._size = size
         self._lock = threading.Lock()
@@ -70,9 +71,9 @@ class Seen:
             return True
 
 
-def check_record(row: Mapping[str, Any], rules: Any, now: float, seen: Optional[Seen] = None,
-                 test_passwords: Iterable[str] = ()) -> List[str]:
-    bad: List[str] = []
+def check_record(row: Mapping[str, Any], rules: Any, now: float, seen: Seen | None = None,
+                 test_passwords: Iterable[str] = ()) -> list[str]:
+    bad: list[str] = []
     for col, kind in _TYPES.items():
         v = row.get(col)
         if not isinstance(v, kind) or isinstance(v, bool):
@@ -118,7 +119,7 @@ class Sessions:
 
     def __init__(self, gap_s: float = SESSION_GAP_S) -> None:
         self._gap = gap_s
-        self._open: "collections.OrderedDict[Tuple[str, str], Tuple[str, float]]" = collections.OrderedDict()
+        self._open: collections.OrderedDict[tuple[str, str], tuple[str, float]] = collections.OrderedDict()
         self._lock = threading.Lock()
 
     def id_for(self, src_ip: str, fingerprint: str, ts: float) -> str:

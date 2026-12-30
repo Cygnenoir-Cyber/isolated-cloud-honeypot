@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, Optional
+from typing import Any
 
 from . import mmdb
 
@@ -17,7 +17,7 @@ CACHE_SIZE = 4096
 KEYS = ("country_code", "country_name", "city", "lat", "lon", "asn", "as_org")
 
 
-def _open(path: str) -> Optional[mmdb.Reader]:
+def _open(path: str) -> mmdb.Reader | None:
     if not path:
         return None
     try:
@@ -27,7 +27,7 @@ def _open(path: str) -> Optional[mmdb.Reader]:
         return None
 
 
-def _name(node: Any) -> Optional[str]:
+def _name(node: Any) -> str | None:
     if isinstance(node, dict):
         names = node.get("names")
         if isinstance(names, dict):
@@ -37,11 +37,11 @@ def _name(node: Any) -> Optional[str]:
     return None
 
 
-def _num(value: Any) -> Optional[float]:
+def _num(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def lookupable(ip: str) -> Optional[ipaddress._BaseAddress]:
+def lookupable(ip: str) -> ipaddress._BaseAddress | None:
     """The address to look up (IPv4-mapped unwrapped), or None for non-public ones."""
     try:
         addr = ipaddress.ip_address((ip or "").strip())
@@ -59,10 +59,10 @@ class Geo:
     def __init__(self, city_path: str, asn_path: str) -> None:
         self._city = _open(city_path)
         self._asn = _open(asn_path)
-        self._cache: "OrderedDict[str, Optional[Dict[str, Any]]]" = OrderedDict()
+        self._cache: OrderedDict[str, dict[str, Any] | None] = OrderedDict()
         self._lock = threading.Lock()
 
-    def lookup(self, ip: str) -> Optional[Dict[str, Any]]:
+    def lookup(self, ip: str) -> dict[str, Any] | None:
         addr = lookupable(ip)
         if addr is None:
             return None
@@ -79,8 +79,8 @@ class Geo:
                 self._cache.popitem(last=False)
         return rec
 
-    def _lookup(self, ip: str) -> Optional[Dict[str, Any]]:
-        out: Dict[str, Any] = dict.fromkeys(KEYS)
+    def _lookup(self, ip: str) -> dict[str, Any] | None:
+        out: dict[str, Any] = dict.fromkeys(KEYS)
         found = False
         try:
             if self._city is not None:

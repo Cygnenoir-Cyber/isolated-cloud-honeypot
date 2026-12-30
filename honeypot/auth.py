@@ -10,7 +10,6 @@ import re
 import secrets
 import threading
 import time
-from typing import Dict, Optional, Tuple
 from urllib.parse import parse_qsl
 
 from argon2 import PasswordHasher, Type
@@ -53,8 +52,8 @@ def check_hash_strength(encoded: str) -> None:
         raise CredentialError("argon2id parameters weaker than m=65536, t=3")
 
 
-def load_credential(path: str) -> Tuple[str, str]:
-    with open(path, "r", encoding="utf-8") as fh:
+def load_credential(path: str) -> tuple[str, str]:
+    with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     username = data.get("username", "")
     encoded = data.get("hash", "")
@@ -77,7 +76,7 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
-def parse_login_body(body: bytes, content_type: Optional[str]) -> Optional[Dict[str, str]]:
+def parse_login_body(body: bytes, content_type: str | None) -> dict[str, str] | None:
     """Strictly parse the login form. None for anything unexpected."""
     if (content_type or "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
         return None
@@ -102,7 +101,7 @@ def parse_login_body(body: bytes, content_type: Optional[str]) -> Optional[Dict[
     return fields
 
 
-def safe_username(value: Optional[str]) -> Optional[str]:
+def safe_username(value: str | None) -> str | None:
     """An attempted username fit for logs, or None."""
     if value and re.match(r"^[A-Za-z0-9@._+-]{1,64}$", value):
         return value
@@ -111,7 +110,7 @@ def safe_username(value: Optional[str]) -> Optional[str]:
 
 class OperatorAuth:
     def __init__(self, store, username: str, encoded_hash: str,
-                 csrf_key: Optional[bytes] = None, clock=time.time) -> None:
+                 csrf_key: bytes | None = None, clock=time.time) -> None:
         check_hash_strength(encoded_hash)
         self.store = store
         self.username = username
@@ -127,7 +126,7 @@ class OperatorAuth:
         return b64url(hmac.new(self.csrf_key, b"csrf:" + pre_cookie.encode("ascii"),
                                hashlib.sha256).digest())
 
-    def csrf_ok(self, pre_cookie: Optional[str], token: Optional[str]) -> bool:
+    def csrf_ok(self, pre_cookie: str | None, token: str | None) -> bool:
         if not pre_cookie or not token or not COOKIE_VALUE_RE.match(pre_cookie):
             return False
         return hmac.compare_digest(self.csrf_for(pre_cookie), token)
@@ -182,7 +181,7 @@ class OperatorAuth:
         self.store.add_session(token_hash(token), ip, self.clock())
         return token
 
-    def session_valid(self, token: Optional[str], ip: str) -> Optional[str]:
+    def session_valid(self, token: str | None, ip: str) -> str | None:
         """The token's hash if the session is valid for this IP."""
         if not token or not COOKIE_VALUE_RE.match(token):
             return None

@@ -10,8 +10,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
-from typing import Callable, List, Optional, Sequence, Tuple
+import subprocess  # nosec B404 - fixed commands, no shell
+from collections.abc import Sequence
+from typing import Callable
 
 STACK_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,99}$")
 REGION_RE = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-[0-9]$")
@@ -23,31 +24,30 @@ PROFILE_RE = re.compile(r"^[A-Za-z0-9_.+=,@-]{1,128}$")
 #               CLI can ask for an MFA code
 #   "terminal"  everything on the terminal; stdout and stderr come back empty
 CAPTURE, STDOUT, TERMINAL = "capture", "stdout", "terminal"
-Runner = Callable[[List[str], str], Tuple[int, str, str]]
+Runner = Callable[[list[str], str], tuple[int, str, str]]
 
 
 class AwsError(Exception):
     pass
 
 
-def subprocess_runner(argv: List[str], mode: str) -> Tuple[int, str, str]:
+def subprocess_runner(argv: list[str], mode: str) -> tuple[int, str, str]:
     exe = shutil.which(argv[0])
     if not exe:
         raise AwsError("the AWS CLI v2 is required (https://aws.amazon.com/cli/) and must be on PATH")
     env = dict(os.environ, AWS_PAGER="")
     if mode == CAPTURE:
-        p = subprocess.run([exe] + argv[1:], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           text=True, env=env)
+        p = subprocess.run([exe, *argv[1:]], capture_output=True, text=True, env=env, check=False)  # nosec B603 - fixed command, no shell
         return p.returncode, p.stdout, p.stderr
     if mode == STDOUT:
-        p = subprocess.run([exe] + argv[1:], stdout=subprocess.PIPE, text=True, env=env)
+        p = subprocess.run([exe, *argv[1:]], stdout=subprocess.PIPE, text=True, env=env, check=False)  # nosec B603 - fixed command, no shell
         return p.returncode, p.stdout, ""
-    p = subprocess.run([exe] + argv[1:], env=env)
+    p = subprocess.run([exe, *argv[1:]], env=env, check=False)  # nosec B603 - fixed command, no shell
     return p.returncode, "", ""
 
 
 class Aws:
-    def __init__(self, region: str, profile: Optional[str] = None, runner: Optional[Runner] = None):
+    def __init__(self, region: str, profile: str | None = None, runner: Runner | None = None):
         if not REGION_RE.match(region or ""):
             raise AwsError(f"bad region {region!r}")
         if profile is not None and not PROFILE_RE.match(profile):
@@ -73,7 +73,7 @@ class Aws:
                 "(https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), "
                 "open a new terminal and check `aws --version`.")
 
-    def _run(self, args: Sequence[str], mode: str) -> Tuple[int, str, str]:
+    def _run(self, args: Sequence[str], mode: str) -> tuple[int, str, str]:
         return self.runner(self.base + list(args), mode)
 
     def account(self) -> str:
@@ -100,7 +100,7 @@ class Aws:
 
     def text(self, *args: str) -> str:
         """Run a call with --output text and return its trimmed output ('' for None)."""
-        rc, out, err = self._run(list(args) + ["--output", "text"], CAPTURE)
+        rc, out, err = self._run([*list(args), "--output", "text"], CAPTURE)
         if rc != 0:
             raise AwsError(f"aws {' '.join(args[:2])} failed: {err.strip() or 'exit ' + str(rc)}")
         value = out.strip()
