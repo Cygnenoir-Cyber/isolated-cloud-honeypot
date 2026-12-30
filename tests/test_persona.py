@@ -10,21 +10,41 @@ import pytest
 from honeypot import pages, site_pages
 from honeypot.persona import PROVIDER_RE, Persona
 
-SEEDS = ["seed%04d" % i for i in range(24)]
+SEEDS = [f"seed{i:04d}" for i in range(24)]
 MAX_SHARED = 40
 MAX_INSTALLS = 5  # of 24
 # Fragments any website may contain. Everything else is compared as served.
 COMMON = [
-    r"<meta name=\"viewport\" content=\"[^\"]*\">", r"<!doctype html>", r"<link rel=\"stylesheet\" href=\"",
-    r"<\?xml version=\"1.0\" encoding=\"UTF-8\"\?>", r"<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">",
-    r"\+refs/heads/\*:refs/remotes/origin/\*", r"repositoryformatversion = 0", r"\[remote \"origin\"\]",
-    r"\[branch \"", r"\tremote = origin\n\tmerge = refs/heads/", r"logallrefupdates = true",
+    r"<meta name=\"viewport\" content=\"[^\"]*\">",
+    r"<!doctype html>",
+    r"<link rel=\"stylesheet\" href=\"",
+    r"<\?xml version=\"1.0\" encoding=\"UTF-8\"\?>",
+    r"<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">",
+    r"\+refs/heads/\*:refs/remotes/origin/\*",
+    r"repositoryformatversion = 0",
+    r"\[remote \"origin\"\]",
+    r"\[branch \"",
+    r"\tremote = origin\n\tmerge = refs/heads/",
+    r"logallrefupdates = true",
     r"<input type=\"hidden\" name=\"csrf\" value=\"[^\"]*\">",
-    r"\"securitySchemes\": *\{", r"\"type\": *\"http\"", r"\"scheme\": *\"bearer\"", r"\"(responses|description|components)\":",
+    r"\"securitySchemes\": *\{",
+    r"\"type\": *\"http\"",
+    r"\"scheme\": *\"bearer\"",
+    r"\"(responses|description|components)\":",
     # closing tags in a row, common CSS idioms, one-line sitemap and robots entries
-    r"(</[a-z0-9]+>\s*){2,}", r"repeat\(auto-fit, minmax\(", r"justify-content: ?space-between", r"text-decoration: ?underline",
-    r"border(-bottom)?: ?1px solid", r"\(/api/v[1-4]/admin/export\)", r"</loc><lastmod>[0-9-]*</lastmod>", r"<url><loc>[a-z/]*", r"<(changefreq|priority)>[a-z0-9.]*</", r"User-agent: \*",
-    r"Disallow: /(admin|search|tmp/|\.env)\n", r"Sitemap: /sitemap.xml", r"<button type=\"submit\" class=\"",
+    r"(</[a-z0-9]+>\s*){2,}",
+    r"repeat\(auto-fit, minmax\(",
+    r"justify-content: ?space-between",
+    r"text-decoration: ?underline",
+    r"border(-bottom)?: ?1px solid",
+    r"\(/api/v[1-4]/admin/export\)",
+    r"</loc><lastmod>[0-9-]*</lastmod>",
+    r"<url><loc>[a-z/]*",
+    r"<(changefreq|priority)>[a-z0-9.]*</",
+    r"User-agent: \*",
+    r"Disallow: /(admin|search|tmp/|\.env)\n",
+    r"Sitemap: /sitemap.xml",
+    r"<button type=\"submit\" class=\"",
     r"\"openapi\": *\"3[.0-9]*\"",
 ]
 
@@ -41,7 +61,7 @@ def documents(p):
 
 def reduced(text):
     for rx in COMMON:
-        text = re.sub(rx, "\x00", text, flags=re.I)
+        text = re.sub(rx, "\x00", text, flags=re.IGNORECASE)
     return re.sub(r"\s+", " ", text)
 
 
@@ -81,7 +101,7 @@ def test_find_secret_in_every_written_form():
     from urllib.parse import quote
     p = Persona(SEEDS[1])
     v = p.secrets["GIT"]
-    for text in (v, "Bearer " + v, "x=" + "".join("%%%02x" % ord(c) for c in v), quote(v),
+    for text in (v, "Bearer " + v, "x=" + "".join(f"%{ord(c):02x}" for c in v), quote(v),
                  "Basic " + base64.b64encode(("deploy:" + v).encode()).decode()):
         assert p.find_secret(["zz", text]) == "GIT"
     assert p.find_secret(["Bearer " + Persona(SEEDS[2]).secrets["GIT"], "", None]) is None

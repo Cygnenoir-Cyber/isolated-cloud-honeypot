@@ -14,7 +14,7 @@ pages work without JavaScript; one small first-party script adds live updates.
 ## Pages
 
 | Path | What it shows |
-|---|---|
+| --- | --- |
 | `/console` | Overview: six stat cards with sparklines (requests, unique IPs, countries, AbuseIPDB flagged with score 75 or more, canary replays, login attempts), world map, top countries, client mix, live request table, IP profile panel. |
 | `/console/feed` | Full request table with filters (client class, status, method, score band, country) and paging. |
 | `/console/map` | Full-width world map and a country table. |
@@ -37,7 +37,7 @@ or private location are counted but not drawn.
 ## Score bands
 
 | Band | Score |
-|---|---|
+| --- | --- |
 | High | 75 to 100 |
 | Medium | 25 to 74 |
 | Low | 0 to 24 |

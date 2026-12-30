@@ -9,23 +9,23 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 from . import queries, regions
 
 _ID_RE = re.compile(r"\A[0-9]{1,18}\Z")
 _LIMIT_RE = re.compile(r"\A[0-9]{1,4}\Z")
-BAD_REQUEST: Dict[str, Any] = {"error": "bad_request"}
-NOT_FOUND: Dict[str, Any] = {"error": "not_found"}
+BAD_REQUEST: dict[str, Any] = {"error": "bad_request"}
+NOT_FOUND: dict[str, Any] = {"error": "not_found"}
 
 
-def _only(params: Dict[str, str], allowed: Tuple[str, ...]) -> None:
+def _only(params: dict[str, str], allowed: tuple[str, ...]) -> None:
     for key in params:
         if key not in allowed:
             raise ValueError("unknown parameter")
 
 
-def _id(value: Optional[str]) -> int:
+def _id(value: str | None) -> int:
     if value is None:
         return 0
     if not _ID_RE.match(value):
@@ -33,7 +33,7 @@ def _id(value: Optional[str]) -> int:
     return int(value)
 
 
-def _limit(value: Optional[str]) -> int:
+def _limit(value: str | None) -> int:
     if value is None:
         return 50
     if not _LIMIT_RE.match(value) or int(value) < 1:
@@ -41,7 +41,7 @@ def _limit(value: Optional[str]) -> int:
     return min(int(value), queries.MAX_ROWS)
 
 
-def honeypot_marker(app: Any) -> Optional[Dict[str, Any]]:
+def honeypot_marker(app: Any) -> dict[str, Any] | None:
     """The honeypot's own region and its map coordinates, when known."""
     region = getattr(getattr(app, "cfg", None), "region", "") or ""
     if region not in regions.COORDS:
@@ -50,7 +50,7 @@ def honeypot_marker(app: Any) -> Optional[Dict[str, Any]]:
     return {"region": region, "lat": lat, "lon": lon}
 
 
-def _summary(store: Any, params: Dict[str, str]) -> Dict[str, Any]:
+def _summary(store: Any, params: dict[str, str]) -> dict[str, Any]:
     _only(params, ("range",))
     name = queries.range_name(params.get("range"))
     since, until = queries.validate_range(name)
@@ -59,8 +59,8 @@ def _summary(store: Any, params: Dict[str, str]) -> Dict[str, Any]:
     return body
 
 
-def _requests(store: Any, params: Dict[str, str]) -> Dict[str, Any]:
-    _only(params, ("after", "before", "limit") + queries.FILTER_KEYS)
+def _requests(store: Any, params: dict[str, str]) -> dict[str, Any]:
+    _only(params, ("after", "before", "limit", *queries.FILTER_KEYS))
     after = _id(params.get("after"))
     before = _id(params.get("before"))
     limit = _limit(params.get("limit"))
@@ -71,7 +71,7 @@ def _requests(store: Any, params: Dict[str, str]) -> Dict[str, Any]:
     return {"rows": rows, "last_id": last_id}
 
 
-def _map(store: Any, app: Any, params: Dict[str, str]) -> Dict[str, Any]:
+def _map(store: Any, app: Any, params: dict[str, str]) -> dict[str, Any]:
     _only(params, ("range",))
     name = queries.range_name(params.get("range"))
     since, _ = queries.validate_range(name)
@@ -83,21 +83,21 @@ def _map(store: Any, app: Any, params: Dict[str, str]) -> Dict[str, Any]:
     }
 
 
-def _ip(store: Any, params: Dict[str, str], ip: Optional[str]) -> Dict[str, Any]:
+def _ip(store: Any, params: dict[str, str], ip: str | None) -> dict[str, Any]:
     _only(params, ())
     if ip is None:
         raise ValueError("missing ip")
     return queries.ip_profile(store, ip)
 
 
-def _intel_status(store: Any, params: Dict[str, str]) -> Dict[str, Any]:
+def _intel_status(store: Any, params: dict[str, str]) -> dict[str, Any]:
     _only(params, ())
     from honeypot import intel  # Task 1 module; imported late so a stub suffices
     return dict(intel.status(store))
 
 
-def handle(store: Any, app: Any, name: str, params: Dict[str, str],
-           ip: Optional[str]) -> Tuple[int, Dict[str, Any]]:
+def handle(store: Any, app: Any, name: str, params: dict[str, str],
+           ip: str | None) -> tuple[int, dict[str, Any]]:
     """(status, body) for one API call. ``name`` is summary, requests, map,
     ip or intel_status; ``ip`` is the raw path segment for ``ip``."""
     try:

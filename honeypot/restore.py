@@ -15,7 +15,7 @@ import json
 import re
 import secrets
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from .masking import Masker
 
@@ -48,7 +48,7 @@ def _warn(msg: str) -> None:
     print("restore: " + msg, file=sys.stderr)
 
 
-def _row_from_export(rec: Dict[str, Any]) -> Dict[str, Any]:
+def _row_from_export(rec: dict[str, Any]) -> dict[str, Any]:
     """Inverse of store.row_to_export."""
     row = {k: v for k, v in rec.items() if k not in DROP_FIELDS}
     if "headers" in rec and "headers_json" not in rec:
@@ -59,10 +59,10 @@ def _row_from_export(rec: Dict[str, Any]) -> Dict[str, Any]:
     return row
 
 
-def restored_id_ranges(store: Any, table: str) -> List[Tuple[int, int]]:
+def restored_id_ranges(store: Any, table: str) -> list[tuple[int, int]]:
     """Id blocks (lo, hi] that hold restored rows (lo < id <= hi), from the
     meta "restored_ids:<table>" that Store.import_file keeps. Export skips them."""
-    out: List[Tuple[int, int]] = []
+    out: list[tuple[int, int]] = []
     for part in str(store.get_meta("restored_ids:" + table, "") or "").split(","):
         lo, sep, hi = part.partition("-")
         if sep:
@@ -73,10 +73,10 @@ def restored_id_ranges(store: Any, table: str) -> List[Tuple[int, int]]:
     return out
 
 
-def _instance_keys(bucket: Any, prefix: str, start_after: str) -> List[str]:
+def _instance_keys(bucket: Any, prefix: str, start_after: str) -> list[str]:
     """Keys under prefix after start_after. When a listing comes back at the
     page cap it was cut short: warn and list on from the last key."""
-    keys: List[str] = []
+    keys: list[str] = []
     for _ in range(LIST_ROUNDS):
         got = bucket.list(prefix, start_after=start_after, max_keys=LIST_KEYS)
         keys.extend(got)
@@ -88,7 +88,7 @@ def _instance_keys(bucket: Any, prefix: str, start_after: str) -> List[str]:
     return keys
 
 
-def _candidates(bucket: Any, store: Any, max_age_s: float, now: float) -> List[Tuple[str, str, str]]:
+def _candidates(bucket: Any, store: Any, max_age_s: float, now: float) -> list[tuple[str, str, str]]:
     """Eligible (sort_key, kind, key), newest first across every instance,
     not yet restored. Each instance prefix is listed from the cutoff day on."""
     cutoff = now - max_age_s
@@ -121,7 +121,7 @@ def _candidates(bucket: Any, store: Any, max_age_s: float, now: float) -> List[T
     return out
 
 
-def _read(bucket: Any, key: str) -> List[Dict[str, Any]]:
+def _read(bucket: Any, key: str) -> list[dict[str, Any]]:
     got = bucket.get(key)
     if not got:
         raise FileNotFoundError("no longer in the bucket")
@@ -142,7 +142,7 @@ def _read(bucket: Any, key: str) -> List[Dict[str, Any]]:
     return rows
 
 
-def _usable(rec: Dict[str, Any], kind: str, cutoff: float) -> bool:
+def _usable(rec: dict[str, Any], kind: str, cutoff: float) -> bool:
     ts = rec.get("ts")
     if isinstance(ts, bool) or not isinstance(ts, (int, float)) or ts < cutoff:
         return False
@@ -150,7 +150,7 @@ def _usable(rec: Dict[str, Any], kind: str, cutoff: float) -> bool:
 
 
 def restore_history(store: Any, bucket: Any, max_age_s: float, max_rows: int, now: float,
-                    masker: Optional[Masker] = None) -> int:
+                    masker: Masker | None = None) -> int:
     """Import recent exported rows, newest first, at most max_rows per table;
     return how many. Safe to call again: restored files are skipped, and a
     file whose import fails is not marked, so it is tried again next time."""

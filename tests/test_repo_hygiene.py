@@ -67,7 +67,7 @@ def test_no_account_ids_keys_or_private_keys():
 def test_planted_secrets_match_no_provider_format():
     from honeypot.persona import PROVIDER_RE, Persona
     for i in range(50):
-        for value in Persona("seed%04d" % i).secrets.values():
+        for value in Persona(f"seed{i:04d}").secrets.values():
             assert not PROVIDER_RE.search(value)
             assert not re.search(r"\b(AKIA|ASIA|sk-|ghp_|glpat-|xox[bp]-|AIza|eyJ)", value)
 
@@ -77,7 +77,7 @@ def test_ui_text_has_no_dashes():
     from honeypot.persona import Persona
     blobs = []
     for i in range(20):
-        p = Persona("seed%04d" % i)
+        p = Persona(f"seed{i:04d}")
         blobs += [site_pages.landing(p), site_pages.docs(p), site_pages.pricing(p), site_pages.status(p),
                   site_pages.login(p, "x" * 43, True, "n"), site_pages.css(p), pages.llms_txt(p), pages.robots(p)]
     for b in blobs:

@@ -14,10 +14,10 @@ import shutil
 import sys
 import urllib.error
 import urllib.request
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from honeypot import mmdb  # noqa: E402
+from honeypot import mmdb
 
 URL = "https://download.db-ip.com/free/dbip-{kind}-lite-{ym}.mmdb.gz"
 USER_AGENT = "isolated-cloud-honeypot-deploy"
@@ -29,7 +29,7 @@ class GeoDbError(Exception):
     pass
 
 
-def _months(now: datetime.datetime) -> List[str]:
+def _months(now: datetime.datetime) -> list[str]:
     first = now.replace(day=1)
     prev = first - datetime.timedelta(days=1)
     return [now.strftime("%Y-%m"), prev.strftime("%Y-%m")]
@@ -39,12 +39,12 @@ def _verify(path: str) -> None:
     try:
         reader = mmdb.Reader(path)
     except (OSError, ValueError) as exc:
-        raise GeoDbError(f"{os.path.basename(path)} is not a readable MMDB file: {exc}")
+        raise GeoDbError(f"{os.path.basename(path)} is not a readable MMDB file: {exc}") from exc
     try:
         if reader.get("1.1.1.1") is None:
             raise GeoDbError(f"{os.path.basename(path)} has no answer for 1.1.1.1")
     except ValueError as exc:
-        raise GeoDbError(f"{os.path.basename(path)} lookup failed: {exc}")
+        raise GeoDbError(f"{os.path.basename(path)} lookup failed: {exc}") from exc
     finally:
         reader.close()
 
@@ -61,9 +61,9 @@ def _download(url: str, dest: str, opener: Callable[..., Any]) -> bool:
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return False
-        raise GeoDbError(f"download of {url} failed: HTTP {exc.code}")
+        raise GeoDbError(f"download of {url} failed: HTTP {exc.code}") from exc
     except (urllib.error.URLError, OSError, EOFError) as exc:
-        raise GeoDbError(f"download of {url} failed: {exc}")
+        raise GeoDbError(f"download of {url} failed: {exc}") from exc
     finally:
         if os.path.exists(tmp + ".gz"):
             os.remove(tmp + ".gz")
@@ -76,7 +76,7 @@ def _download(url: str, dest: str, opener: Callable[..., Any]) -> bool:
     return True
 
 
-def _one(aws: Any, bucket: str, cache_dir: str, kind: str, months: List[str],
+def _one(aws: Any, bucket: str, cache_dir: str, kind: str, months: list[str],
          opener: Callable[..., Any], say: Callable[[str], None]) -> str:
     for ym in months:
         name = f"dbip-{kind}-lite-{ym}.mmdb"
@@ -105,8 +105,8 @@ def _one(aws: Any, bucket: str, cache_dir: str, kind: str, months: List[str],
 
 
 def ensure_geo_dbs(aws: Any, bucket: str, cache_dir: str, now: datetime.datetime,
-                   opener: Optional[Callable[..., Any]] = None,
-                   say: Callable[[str], None] = print) -> Tuple[str, str]:
+                   opener: Callable[..., Any] | None = None,
+                   say: Callable[[str], None] = print) -> tuple[str, str]:
     """Make sure both databases are in the bucket; return (city_key, asn_key)."""
     os.makedirs(cache_dir, exist_ok=True)
     opener = opener or urllib.request.urlopen

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -26,7 +27,8 @@ import os
 import re
 import secrets as _secrets
 import zlib
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from collections.abc import Iterable, Sequence
+from typing import Any, Callable
 from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 MASK_RE = re.compile(r"masked:\d{1,7}:[0-9a-f]{16}")
@@ -35,9 +37,10 @@ INFLATE_MAX = 64 * 1024
 GLOBAL_MIN = 6  # shorter secrets are masked in place only
 
 _WORDS = frozenset(
-    "pass password passwd passwort passphrase passcode pwd pswd psw psd psk upw pword pw passwrd secret token jwt otp pin sid sess "
-    "session sessionid cred creds credential credentials apikey auth authorization bearer sig signature csrf xsrf "
-    "assertion senha contrasena mdp kennwort parola motdepasse wachtwoord haslo heslo".split())
+    "pass password passwd passwort passphrase passcode pwd pswd psw psd psk upw pword pw passwrd secret token "
+    "jwt otp pin sid sess session sessionid cred creds credential credentials apikey auth authorization bearer "
+    "sig signature csrf xsrf assertion senha contrasena mdp kennwort parola motdepasse wachtwoord haslo heslo".split()
+)
 _PARTS = ("passw", "passwd", "pwd", "secret", "token", "apikey", "accesskey", "privatekey", "credential", "sessid",
           "sessionid", "passphrase", "signature")
 _NOT_PASS = frozenset(("bypass", "compass", "trespass", "underpass", "overpass", "surpass", "encompass"))
@@ -76,16 +79,20 @@ _PAYLOAD_RE = re.compile(
     r"|['\")]\s{0,4}(?:or|and|union|order)\s{1,4}(?:all|select|by|sleep|['\"(\d])"
     r"|\bunion\s{1,4}(?:all\s{1,4})?select\b|(?:\.\./){2}|<\?php|<script\b|php://|\bfile:///")
 _CALL_LOGIN_RE = re.compile(r"(?i)log.?in|log.?on|auth|sign.?in|session|unlock|user")
-_CHPASSWD_RE = re.compile(r"([\w.-]{1,64}:)([^\s:|\"']{1,256})(?=[^\r\n|]{0,16}\|\s{0,4}(?:sudo\s{1,4})?\S{0,20}chpasswd)")
+_CHPASSWD_RE = re.compile(
+    r"([\w.-]{1,64}:)([^\s:|\"']{1,256})(?=[^\r\n|]{0,16}\|\s{0,4}(?:sudo\s{1,4})?\S{0,20}chpasswd)"
+)
 _ECHO_RE = re.compile(r"(\becho\s{1,4}(?:-\w{1,3}\s{1,4}){0,2}[\"']?)([^\"'|\r\n]{1,512}?)"
                       r"(?=[\"']?\s{0,4}\|\s{0,4}(?:sudo\s{1,4})?(?:/\S{1,16}/)?passwd\b)")
-_RESP_AUTH_RE = re.compile(r"(?i)(\r?\nAUTH\r?\n(?:\$\d{1,6}\r?\n[^\r\n]{1,512}\r?\n(?=\$))?\$\d{1,6}\r?\n)([^\r\n]{1,512})")
+_RESP_AUTH_RE = re.compile(
+    r"(?i)(\r?\nAUTH\r?\n(?:\$\d{1,6}\r?\n[^\r\n]{1,512}\r?\n(?=\$))?\$\d{1,6}\r?\n)([^\r\n]{1,512})"
+)
 _USERPASS_RE = re.compile(r"([\w.@+-]{1,64}):(?!//)([\x21-\x7e]{3,128})")
 _EXPLOIT = ("../", "..%2f", "..%2F", "${", "$(", "`")
 
 
 @functools.lru_cache(maxsize=4096)
-def _words(name: str) -> Tuple[str, ...]:
+def _words(name: str) -> tuple[str, ...]:
     return tuple(w.rstrip("0123456789") for w in
                  re.split(r"[^a-z0-9]+", _CAMEL_RE.sub("_", name[-200:]).lower()) if w)
 
@@ -96,7 +103,7 @@ def sensitive(name: str) -> bool:
     words = _words(name)
     if not words:
         return False
-    if words == ("key",) or any(w in _WORDS or w.endswith("pass") and w not in _NOT_PASS for w in words):
+    if words == ("key",) or any(w in _WORDS or (w.endswith("pass") and w not in _NOT_PASS) for w in words):
         return True
     joined = "".join(words)
     return any(p in joined for p in _PARTS)
@@ -107,7 +114,7 @@ def _login_name(name: str) -> bool:
     return any(w in _LOGIN for w in _words(name))
 
 
-def mask_username(value: Optional[str]) -> Optional[str]:
+def mask_username(value: str | None) -> str | None:
     """The username, or "*@domain" when it is an email address."""
     if not value:
         return value
@@ -134,7 +141,7 @@ def load_key(path: str) -> bytes:
 class Masked:
     """One masked request. scrub() cleans any further text of the same request."""
 
-    def __init__(self, path: str, query: str, headers: List[List[str]], body: bytes,
+    def __init__(self, path: str, query: str, headers: list[list[str]], body: bytes,
                  scrub: Callable[[str], str]) -> None:
         self.path = path
         self.query = query
@@ -143,10 +150,10 @@ class Masked:
         self.scrub = scrub
 
     @property
-    def body_sha256(self) -> Optional[str]:
+    def body_sha256(self) -> str | None:
         return hashlib.sha256(self.body).hexdigest() if self.body else None
 
-    def header(self, name: str) -> Optional[str]:
+    def header(self, name: str) -> str | None:
         for k, v in self.headers:
             if k.lower() == name.lower():
                 return v
@@ -162,10 +169,9 @@ class Masker:
         self._key = key
 
     def token(self, secret: str) -> str:
-        try:  # bytes read as latin-1: count the characters that were typed
+        with contextlib.suppress(UnicodeEncodeError, UnicodeDecodeError):
+            # bytes read as latin-1: count the characters that were typed
             secret = secret.encode("latin-1").decode("utf-8")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            pass
         mac = hmac.new(self._key, secret.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:16]
         return f"masked:{len(secret)}:{mac}"
 
@@ -178,7 +184,7 @@ class Masker:
         p = _Pass(self, False)
         return p.everywhere(p.text(value))
 
-    def row(self, row: Dict[str, Any], old: bool = True) -> Dict[str, Any]:
+    def row(self, row: dict[str, Any], old: bool = True) -> dict[str, Any]:
         """A stored or exported request row, masked again. old: the row may
         predate masking, so a body hash that covers a raw body is dropped."""
         out = dict(row)
@@ -216,9 +222,9 @@ class _Pass:
     def __init__(self, masker: Masker, trust: bool) -> None:
         self.m = masker
         self.trust = trust
-        self.made: Set[str] = set()
-        self.found: Dict[str, str] = {}
-        self.logins: Set[str] = set()
+        self.made: set[str] = set()
+        self.found: dict[str, str] = {}
+        self.logins: set[str] = set()
         self.inside = False
 
     # -- one value ----------------------------------------------------------
@@ -279,7 +285,7 @@ class _Pass:
 
     def _pairs(self, s: str) -> str:
         """name=value, name: "value", 'name' => 'value' and the like."""
-        out: List[str] = []
+        out: list[str] = []
         pos = 0
         for m in _SEP_RE.finditer(s):
             i = m.start()
@@ -392,7 +398,7 @@ class _Pass:
         return self.text(v)
 
     # -- bodies ---------------------------------------------------------------
-    def _json(self, s: str) -> Optional[str]:
+    def _json(self, s: str) -> str | None:
         """The masked document, s itself when nothing changed, None if not JSON."""
         try:
             doc = json.loads(s, object_pairs_hook=_Pairs)
@@ -407,7 +413,7 @@ class _Pass:
             named = any(k.lower() in ("name", "key", "field", "param", "id") and isinstance(v, str) and sensitive(v)
                         for k, v in node)
             call = next((v for k, v in node if k.lower() == "method" and isinstance(v, str)), "")
-            out: Dict[str, Any] = {}
+            out: dict[str, Any] = {}
             for k, v in node:
                 if k in out:
                     self._dirty = True
@@ -442,7 +448,7 @@ class _Pass:
         return v.replace(core, self.hide(core), 1) if core else v
 
     def _xml(self, s: str) -> str:
-        def tag(m: "re.Match[str]") -> str:
+        def tag(m: re.Match[str]) -> str:
             return m.group(1) + self._hide_cdata(m.group(3)) if sensitive(m.group(2)) else m.group(0)
 
         s = _TAG_RE.sub(tag, s)
@@ -451,7 +457,7 @@ class _Pass:
             return s
         # XML-RPC passes credentials by position: (user, password, ...) or
         # (id, user, password, ...). Keep the first string of each list.
-        out: List[str] = []
+        out: list[str] = []
         pos, stack, last = 0, [0], ""
         for m in _RPC_RE.finditer(s):
             closing, name, value = m.groups()
@@ -476,7 +482,7 @@ class _Pass:
         return "".join(out) + s[pos:]
 
     def _multipart(self, s: str) -> str:
-        out: List[str] = []
+        out: list[str] = []
         pos = 0
         for m in _DISPO_RE.finditer(s):
             if m.start() < pos:
@@ -555,20 +561,18 @@ class _Pass:
         return raw if t == s else t.encode("latin-1", "replace")
 
     # -- the whole request -------------------------------------------------------
-    def _forms(self) -> List[Tuple[str, str]]:
+    def _forms(self) -> list[tuple[str, str]]:
         """Every written form of every secret found, longest first."""
-        out: Dict[str, str] = {}
+        out: dict[str, str] = {}
         for secret, tok in self.found.items():
             if len(secret) < GLOBAL_MIN or secret in self.logins or MASK_RE.fullmatch(secret):
                 continue
-            plain: List[str] = [secret]
+            plain: list[str] = [secret]
             if "%" in secret:
                 plain.append(unquote(secret, "latin-1"))
             for p in list(plain):
-                try:
+                with contextlib.suppress(UnicodeEncodeError):
                     plain.append(p.encode("utf-8").decode("latin-1"))
-                except UnicodeEncodeError:
-                    pass
             for p in plain:
                 raw = p.encode("utf-8", "surrogatepass")
                 b64 = base64.b64encode(raw).decode("ascii").rstrip("=")
@@ -578,7 +582,7 @@ class _Pass:
                         out.setdefault(f, tok)
         return sorted(out.items(), key=lambda kv: -len(kv[0]))
 
-    def everywhere(self, s: str, forms: Optional[Iterable[Tuple[str, str]]] = None) -> str:
+    def everywhere(self, s: str, forms: Iterable[tuple[str, str]] | None = None) -> str:
         for f, tok in (self._forms() if forms is None else forms):
             if f in s:
                 s = s.replace(f, tok)

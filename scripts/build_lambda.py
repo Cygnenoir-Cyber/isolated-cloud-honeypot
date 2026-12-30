@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import zipfile
-from typing import Tuple
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXED_TIME = (2020, 1, 1, 0, 0, 0)
@@ -29,7 +28,7 @@ FUNCTIONS = {
 }
 
 
-def build_zip(name: str, out_dir: str) -> Tuple[str, str]:
+def build_zip(name: str, out_dir: str) -> tuple[str, str]:
     """(path, sha256) of a function's zip; the same bytes on every machine."""
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, name + ".zip")
@@ -46,7 +45,7 @@ def build_zip(name: str, out_dir: str) -> Tuple[str, str]:
         return path, hashlib.sha256(fh.read()).hexdigest()
 
 
-def build_intel_zip(out_dir: str) -> Tuple[str, str]:
+def build_intel_zip(out_dir: str) -> tuple[str, str]:
     return build_zip("abuseipdb-intel", out_dir)
 
 

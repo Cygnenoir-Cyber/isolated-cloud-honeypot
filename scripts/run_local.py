@@ -16,7 +16,7 @@ import json
 import os
 import secrets
 import shutil
-import subprocess
+import subprocess  # nosec B404 - fixed commands, no shell
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,7 +38,7 @@ def main() -> int:
     os.makedirs(d, exist_ok=True)
     cert, key = os.path.join(d, "cert.pem"), os.path.join(d, "key.pem")
     if not os.path.exists(cert):
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",  # nosec B603, B607
                         "ec_paramgen_curve:prime256v1", "-nodes", "-days", "30",
                         "-subj", "/CN=localhost", "-keyout", key, "-out", cert],
                        check=True, capture_output=True)

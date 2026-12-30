@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import struct
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 MARKER = b"\xab\xcd\xefMaxMind.com"
 
@@ -37,7 +37,7 @@ def _pointer(off: int) -> bytes:
 class _Data:
     def __init__(self) -> None:
         self.buf = bytearray()
-        self.strings: Dict[str, int] = {}
+        self.strings: dict[str, int] = {}
 
     def put(self, value: Any) -> None:
         if isinstance(value, bool):
@@ -76,21 +76,18 @@ class _Data:
             raise TypeError(type(value))
 
 
-def build(networks: List[Tuple[str, Dict[str, Any]]], record_size: int = 24,
+def build(networks: list[tuple[str, dict[str, Any]]], record_size: int = 24,
           ip_version: int = 6, database_type: str = "Test") -> bytes:
     """Return the bytes of an MMDB file holding `networks` (CIDR string, record dict).
 
     IPv4 networks go to ::/96 of an IPv6 tree (ip_version 6) or the root of an
     IPv4 tree (ip_version 4).
     """
-    nodes: List[List[Any]] = [[None, None]]
+    nodes: list[list[Any]] = [[None, None]]
     data = _Data()
     for cidr, rec in networks:
         net = ipaddress.ip_network(cidr)
-        if net.version == 4 and ip_version == 6:
-            bits = [0] * 96
-        else:
-            bits = []
+        bits = [0] * 96 if net.version == 4 and ip_version == 6 else []
         value = int(net.network_address)
         width = 32 if net.version == 4 else 128
         bits += [(value >> (width - 1 - i)) & 1 for i in range(net.prefixlen)]
@@ -116,15 +113,15 @@ def build(networks: List[Tuple[str, Dict[str, Any]]], record_size: int = 24,
 
     tree = bytearray()
     for left, right in nodes:
-        l, r = val(left), val(right)
+        lo, r = val(left), val(right)
         if record_size == 24:
-            tree += l.to_bytes(3, "big") + r.to_bytes(3, "big")
+            tree += lo.to_bytes(3, "big") + r.to_bytes(3, "big")
         elif record_size == 28:
-            tree += (l & 0xFFFFFF).to_bytes(3, "big")
-            tree += bytes([((l >> 24) << 4) | (r >> 24)])
+            tree += (lo & 0xFFFFFF).to_bytes(3, "big")
+            tree += bytes([((lo >> 24) << 4) | (r >> 24)])
             tree += (r & 0xFFFFFF).to_bytes(3, "big")
         else:
-            tree += l.to_bytes(4, "big") + r.to_bytes(4, "big")
+            tree += lo.to_bytes(4, "big") + r.to_bytes(4, "big")
 
     meta = _Data()
     meta.put({

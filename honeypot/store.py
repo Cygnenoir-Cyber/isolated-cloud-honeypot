@@ -3,13 +3,15 @@ and per-IP location and AbuseIPDB results."""
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import os
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Iterable
+from typing import Any
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS requests (
@@ -147,7 +149,7 @@ INTEL_COLUMNS = ["score", "total_reports", "distinct_users", "last_reported", "i
 _BLOB_COLUMNS = ("body_sample", "first_bytes")
 
 
-def public_ip(ip: Optional[str]) -> Optional[str]:
+def public_ip(ip: str | None) -> str | None:
     """The address in canonical form when it is globally routable, else None.
     IPv4-mapped IPv6 (::ffff:a.b.c.d) is treated as its IPv4 form."""
     try:
@@ -187,43 +189,41 @@ class Store:
             self._db.execute("CREATE INDEX IF NOT EXISTS requests_operator_ip "
                              "ON requests(src_ip) WHERE operator = 1")
         if path != ":memory:":
-            try:
+            with contextlib.suppress(OSError):  # Windows dev boxes
                 os.chmod(path, 0o600)
-            except OSError:  # pragma: no cover - Windows dev boxes
-                pass
 
     def close(self) -> None:
         with self._lock:
             self._db.close()
 
-    def _exec(self, sql: str, args: Tuple[Any, ...] = ()) -> sqlite3.Cursor:
+    def _exec(self, sql: str, args: tuple[Any, ...] = ()) -> sqlite3.Cursor:
         with self._lock:
             return self._db.execute(sql, args)
 
-    def _query(self, sql: str, args: Tuple[Any, ...] = ()) -> List[sqlite3.Row]:
+    def _query(self, sql: str, args: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self._lock:
             return list(self._db.execute(sql, args))
 
     # -- captures -----------------------------------------------------------
-    def add_request(self, row: Dict[str, Any]) -> int:
+    def add_request(self, row: dict[str, Any]) -> int:
         row = dict(row, operator=int(row.get("operator") or 0))
         vals = tuple(row.get(c) for c in REQUEST_COLUMNS)
-        sql = "INSERT INTO requests ({}) VALUES ({})".format(
+        sql = "INSERT INTO requests ({}) VALUES ({})".format(  # nosec B608 - fixed names, values are bound
             ",".join(REQUEST_COLUMNS), ",".join("?" * len(REQUEST_COLUMNS)))
         return int(self._exec(sql, vals).lastrowid)
 
-    def add_connection(self, row: Dict[str, Any]) -> int:
+    def add_connection(self, row: dict[str, Any]) -> int:
         vals = tuple(row.get(c) for c in CONNECTION_COLUMNS)
-        sql = "INSERT INTO connections ({}) VALUES ({})".format(
+        sql = "INSERT INTO connections ({}) VALUES ({})".format(  # nosec B608 - fixed names, values are bound
             ",".join(CONNECTION_COLUMNS), ",".join("?" * len(CONNECTION_COLUMNS)))
         return int(self._exec(sql, vals).lastrowid)
 
-    def import_request(self, row: Dict[str, Any]) -> int:
+    def import_request(self, row: dict[str, Any]) -> int:
         """Insert one exported request (a row_to_export dict, as found in
         captures/*.jsonl.gz) under a new id. Returns the new id."""
         return self.add_request(_from_export(row))
 
-    def import_connection(self, row: Dict[str, Any]) -> int:
+    def import_connection(self, row: dict[str, Any]) -> int:
         """Insert one exported connection under a new id. Returns the new id."""
         return self.add_connection(_from_export(row))
 
@@ -241,8 +241,8 @@ class Store:
             for row in rows:
                 new = masker.row(row)
                 if any(new.get(c) != row.get(c) for c in cols):
-                    self._exec("UPDATE requests SET " + ", ".join(c + " = ?" for c in cols) + " WHERE id = ?",
-                               tuple(new.get(c) for c in cols) + (row["id"],))
+                    self._exec("UPDATE requests SET " + ", ".join(c + " = ?" for c in cols) + " WHERE id = ?",  # nosec B608 - fixed names, values are bound
+                               (*tuple(new.get(c) for c in cols), row["id"]))
                     n += 1
             last = int(rows[-1]["id"])
         if n:
@@ -252,14 +252,14 @@ class Store:
         self.set_meta("masked", "1")
         return n
 
-    def held_counts(self) -> List[Tuple[str, int]]:
+    def held_counts(self) -> list[tuple[str, int]]:
         rows = self._query("SELECT held AS h, COUNT(*) AS n FROM requests WHERE operator = 0 AND held IS NOT NULL "
                            "AND held != '' GROUP BY held ORDER BY n DESC LIMIT 50")
         return [(r["h"], int(r["n"])) for r in rows]
 
-    def rule_counts(self, since: float) -> List[Tuple[str, int]]:
+    def rule_counts(self, since: float) -> list[tuple[str, int]]:
         """[(rule id, requests)] since a time, busiest first."""
-        counts: Dict[str, int] = {}
+        counts: dict[str, int] = {}
         for r in self._query("SELECT rules_json AS j, COUNT(*) AS n FROM requests WHERE operator = 0 AND ts >= ? "
                              "AND rules_json IS NOT NULL AND rules_json != '[]' GROUP BY rules_json", (since,)):
             try:
@@ -273,21 +273,21 @@ class Store:
     def request_count(self) -> int:
         return int(self._query("SELECT COUNT(*) AS n FROM requests")[0]["n"])
 
-    def query(self, sql: str, args: Tuple[Any, ...] = ()) -> List[Dict[str, Any]]:
+    def query(self, sql: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         """Rows as dicts. For read-only use by the console."""
         return [dict(r) for r in self._query(sql, tuple(args))]
 
-    def requests_after(self, last_id: int, limit: int = 5000) -> List[Dict[str, Any]]:
+    def requests_after(self, last_id: int, limit: int = 5000) -> list[dict[str, Any]]:
         rows = self._query("SELECT * FROM requests WHERE id > ? ORDER BY id LIMIT ?",
                            (last_id, limit))
         return [dict(r) for r in rows]
 
-    def connections_after(self, last_id: int, limit: int = 5000) -> List[Dict[str, Any]]:
+    def connections_after(self, last_id: int, limit: int = 5000) -> list[dict[str, Any]]:
         rows = self._query("SELECT * FROM connections WHERE id > ? ORDER BY id LIMIT ?",
                            (last_id, limit))
         return [dict(r) for r in rows]
 
-    def get_meta(self, k: str, default: Optional[str] = None) -> Optional[str]:
+    def get_meta(self, k: str, default: str | None = None) -> str | None:
         rows = self._query("SELECT v FROM meta WHERE k = ?", (k,))
         return rows[0]["v"] if rows else default
 
@@ -295,30 +295,30 @@ class Store:
         self._exec("INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                    (k, v))
 
-    def prune(self, max_age_s: float, max_rows: int, now: Optional[float] = None) -> None:
+    def prune(self, max_age_s: float, max_rows: int, now: float | None = None) -> None:
         now = time.time() if now is None else now
         cutoff = now - max_age_s
         with self._lock:
             for table in ("requests", "connections"):
-                self._db.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
+                self._db.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))  # nosec B608 - fixed names, values are bound
                 self._db.execute(
-                    f"DELETE FROM {table} WHERE id <= (SELECT id FROM {table} "
+                    f"DELETE FROM {table} WHERE id <= (SELECT id FROM {table} "  # nosec B608 - fixed names, values are bound
                     f"ORDER BY id DESC LIMIT 1 OFFSET ?)", (max_rows,))
             self._db.execute("DELETE FROM failures WHERE ts < ?", (now - 86400,))
             self._db.execute("DELETE FROM lockouts WHERE until < ?", (now,))
 
     # -- location and AbuseIPDB results -------------------------------------
-    def upsert_geo(self, ip: str, rec: Dict[str, Any], now: float) -> None:
-        cols = ["ip"] + GEO_COLUMNS + ["looked_up"]
+    def upsert_geo(self, ip: str, rec: dict[str, Any], now: float) -> None:
+        cols = ["ip", *GEO_COLUMNS, "looked_up"]
         vals = [ip] + [rec.get(c) for c in GEO_COLUMNS] + [now]
         self._exec("INSERT OR REPLACE INTO ip_geo ({}) VALUES ({})".format(
             ",".join(cols), ",".join("?" * len(cols))), tuple(vals))
 
-    def ips_missing_geo(self, limit: int) -> List[str]:
+    def ips_missing_geo(self, limit: int) -> list[str]:
         """Public source IPs (canonical form, newest first) with no ip_geo row."""
         rows = self._query("SELECT src_ip FROM requests GROUP BY src_ip ORDER BY MAX(ts) DESC")
         known = {r["ip"] for r in self._query("SELECT ip FROM ip_geo")}
-        out: List[str] = []
+        out: list[str] = []
         for r in rows:
             ip = public_ip(r["src_ip"])
             if ip and ip not in known:
@@ -328,9 +328,9 @@ class Store:
                     break
         return out
 
-    def upsert_intel(self, ip: str, rec: Dict[str, Any]) -> None:
+    def upsert_intel(self, ip: str, rec: dict[str, Any]) -> None:
         """rec carries INTEL_COLUMNS; checked_at (epoch seconds) is required."""
-        cols = ["ip"] + INTEL_COLUMNS
+        cols = ["ip", *INTEL_COLUMNS]
         vals = [ip] + [rec.get(c) for c in INTEL_COLUMNS]
         self._exec("INSERT OR REPLACE INTO ip_intel ({}) VALUES ({})".format(
             ",".join(cols), ",".join("?" * len(cols))), tuple(vals))
@@ -345,10 +345,10 @@ class Store:
         out = set()
         for r in rows:
             ip = public_ip(r["src_ip"])
-            out.add(ip if ip else str(r["src_ip"]))
+            out.add(ip or str(r["src_ip"]))
         return out
 
-    def ips_for_intel(self, since: float, fresh_after: float) -> List[Tuple[str, int]]:
+    def ips_for_intel(self, since: float, fresh_after: float) -> list[tuple[str, int]]:
         """[(ip, requests)] of public IPs seen since `since` with no intel
         result checked after `fresh_after`, busiest first. Operator traffic is
         excluded, and so is every address the operator has used (operator_ips),
@@ -358,7 +358,7 @@ class Store:
         fresh = {r["ip"] for r in self._query("SELECT ip FROM ip_intel WHERE checked_at > ?",
                                               (fresh_after,))}
         skip = fresh | self.operator_ips()
-        counts: Dict[str, int] = {}
+        counts: dict[str, int] = {}
         for r in rows:
             ip = public_ip(r["src_ip"])
             if ip and ip not in skip:
@@ -366,10 +366,10 @@ class Store:
         return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
 
     # -- operator console statistics --------------------------------------
-    def stats(self, since: float) -> Dict[str, Any]:
-        def top(col: str, n: int = 10) -> List[Tuple[str, int]]:
+    def stats(self, since: float) -> dict[str, Any]:
+        def top(col: str, n: int = 10) -> list[tuple[str, int]]:
             rows = self._query(
-                f"SELECT {col} AS k, COUNT(*) AS n FROM requests WHERE ts >= ? "
+                f"SELECT {col} AS k, COUNT(*) AS n FROM requests WHERE ts >= ? "  # nosec B608 - fixed names, values are bound
                 f"GROUP BY {col} ORDER BY n DESC LIMIT ?", (since, n))
             return [(r["k"] if r["k"] is not None else "", r["n"]) for r in rows]
 
@@ -384,7 +384,7 @@ class Store:
             "ja4": top("ja4"), "statuses": top("status"),
         }
 
-    def recent(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def recent(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self._query(
             "SELECT id, ts, listener, src_ip, src_port, method, path, query, status, "
             "user_agent, ua_class, ja4, auth, attempted_user, canary FROM requests "
@@ -392,7 +392,7 @@ class Store:
         return [dict(r) for r in rows]
 
     # -- lockout and rate limiting ------------------------------------------
-    def record_failure(self, scope: str, subject: str, now: Optional[float] = None) -> None:
+    def record_failure(self, scope: str, subject: str, now: float | None = None) -> None:
         self._exec("INSERT INTO failures(scope, subject, ts) VALUES(?, ?, ?)",
                    (scope, subject, time.time() if now is None else now))
 
@@ -419,7 +419,7 @@ class Store:
         self._exec("INSERT INTO sessions(token_hash, src_ip, created, last_seen) VALUES(?,?,?,?)",
                    (token_hash, src_ip, now, now))
 
-    def get_session(self, token_hash: str) -> Optional[Dict[str, Any]]:
+    def get_session(self, token_hash: str) -> dict[str, Any] | None:
         rows = self._query("SELECT * FROM sessions WHERE token_hash = ?", (token_hash,))
         return dict(rows[0]) if rows else None
 
@@ -434,8 +434,8 @@ class Store:
                    (now - idle_s, now - absolute_s))
 
     # -- history restore --------------------------------------------------------
-    def import_file(self, key: str, requests_rows: List[Dict[str, Any]],
-                    connection_rows: List[Dict[str, Any]], reserve: int = 100000) -> int:
+    def import_file(self, key: str, requests_rows: list[dict[str, Any]],
+                    connection_rows: list[dict[str, Any]], reserve: int = 100000) -> int:
         """Restore one capture file: insert its rows (store form, any order)
         and set meta "restored:<key>" in ONE transaction, so a crash never
         leaves a file marked as restored with its rows missing. Returns the
@@ -466,7 +466,7 @@ class Store:
                     top = None
                     if blocks:
                         lo, hi = blocks[-1]
-                        low = self._db.execute(f"SELECT MIN(id) AS m FROM {table} WHERE id > ? AND id <= ?",
+                        low = self._db.execute(f"SELECT MIN(id) AS m FROM {table} WHERE id > ? AND id <= ?",  # nosec B608 - fixed names, values are bound
                                                (lo, hi)).fetchone()["m"]
                         free_top = (int(low) if low is not None else hi + 1) - 1
                         if free_top - len(rows) >= lo:
@@ -474,7 +474,7 @@ class Store:
                     if top is None:  # reserve a new block above every id in use
                         seq = self._db.execute("SELECT seq FROM sqlite_sequence WHERE name = ?",
                                                (table,)).fetchone()
-                        mx = self._db.execute(f"SELECT MAX(id) AS m FROM {table}").fetchone()["m"]
+                        mx = self._db.execute(f"SELECT MAX(id) AS m FROM {table}").fetchone()["m"]  # nosec B608 - fixed names, values are bound
                         base = max(int(seq["seq"]) if seq else 0, int(mx or 0))
                         top = base + max(int(reserve), len(rows))
                         if seq:
@@ -485,13 +485,13 @@ class Store:
                         self._db.execute(
                             "INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                             (mk, ",".join(f"{a}-{b}" for a, b in blocks)))
-                    sql = "INSERT INTO {} (id,{}) VALUES (?,{})".format(
+                    sql = "INSERT INTO {} (id,{}) VALUES (?,{})".format(  # nosec B608 - fixed names, values are bound
                         table, ",".join(cols), ",".join("?" * len(cols)))
                     first = top - len(rows) + 1
                     for i, row in enumerate(rows):
                         if table == "requests":
                             row = dict(row, operator=int(row.get("operator") or 0))
-                        self._db.execute(sql, (first + i,) + tuple(row.get(c) for c in cols))
+                        self._db.execute(sql, (first + i, *tuple(row.get(c) for c in cols)))
                     done += len(rows)
                 self._db.execute("INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                                  ("restored:" + key, "1"))
@@ -502,7 +502,7 @@ class Store:
         return done
 
 
-def _from_export(row: Dict[str, Any]) -> Dict[str, Any]:
+def _from_export(row: dict[str, Any]) -> dict[str, Any]:
     """Inverse of row_to_export: headers back to headers_json, latin-1 text
     back to bytes. The id and record_kind are dropped."""
     out = {k: v for k, v in row.items() if k not in ("id", "record_kind", "headers")}
@@ -514,9 +514,9 @@ def _from_export(row: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def row_to_export(row: Dict[str, Any]) -> Dict[str, Any]:
+def row_to_export(row: dict[str, Any]) -> dict[str, Any]:
     """JSON-safe copy of a row (bytes become latin-1 text plus a flag)."""
-    out: Dict[str, Any] = {}
+    out: dict[str, Any] = {}
     for k, v in row.items():
         if isinstance(v, (bytes, bytearray)):
             out[k] = bytes(v).decode("latin-1")
@@ -531,6 +531,6 @@ def row_to_export(row: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def export_lines(rows: Iterable[Dict[str, Any]], kind: str) -> List[str]:
+def export_lines(rows: Iterable[dict[str, Any]], kind: str) -> list[str]:
     return [json.dumps(dict(row_to_export(r), record_kind=kind), ensure_ascii=False,
                        separators=(",", ":")) for r in rows]

@@ -9,6 +9,7 @@ import os
 import sys
 import types
 import urllib.error
+from typing import ClassVar
 
 import pytest
 
@@ -18,7 +19,7 @@ NOW = 1_800_000_000.0
 
 
 class NoSuchKey(Exception):
-    response = {"Error": {"Code": "NoSuchKey"}}
+    response: ClassVar = {"Error": {"Code": "NoSuchKey"}}
 
 
 class FakeS3:
@@ -92,7 +93,7 @@ def set_key(s3):
 
 
 def add_pending(s3, name, ips):
-    s3.objects["intel/pending/i-1/%s.json" % name] = json.dumps({"ips": ips}).encode()
+    s3.objects[f"intel/pending/i-1/{name}.json"] = json.dumps({"ips": ips}).encode()
 
 
 def status(s3):
@@ -185,10 +186,10 @@ def test_lambda_s3_event_validates_key(lam):
 
 
 def test_lambda_prunes_results_older_than_7_days(lam):
-    mod, s3, calls = lam
+    mod, s3, _calls = lam
     set_key(s3)
-    old = dict(checked_at=NOW - 8 * 86400, score=9)
-    new = dict(checked_at=NOW - 2 * 86400, score=9)
+    old = {"checked_at": NOW - 8 * 86400, "score": 9}
+    new = {"checked_at": NOW - 2 * 86400, "score": 9}
     s3.objects["intel/cache/state.json"] = json.dumps({
         "day": "2027-01-15", "checks_today": 0, "backoff_until": 0,
         "results": {"198.51.100.1": old, "198.51.100.2": new}}).encode()
@@ -197,7 +198,7 @@ def test_lambda_prunes_results_older_than_7_days(lam):
 
 
 def test_lambda_never_logs_key(lam, caplog, capsys):
-    mod, s3, calls = lam
+    mod, s3, _calls = lam
     set_key(s3)
     add_pending(s3, "1", {"203.0.113.1": 2})
 

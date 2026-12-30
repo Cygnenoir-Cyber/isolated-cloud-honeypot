@@ -8,6 +8,7 @@ import gzip
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import sys
 import time
@@ -49,7 +50,9 @@ def st(app, monkeypatch):  # noqa: F811
         monkeypatch.setenv(k, v)
     real = mod.socket.create_connection
     ports = {80: app.http_port, 443: app.https_port}
-    monkeypatch.setattr(mod.socket, "create_connection", lambda a, *r, **kw: real((a[0], ports.get(a[1], a[1])), *r, **kw))
+    monkeypatch.setattr(
+        mod.socket, "create_connection", lambda a, *r, **kw: real((a[0], ports.get(a[1], a[1])), *r, **kw)
+    )
     # The probes come from 127.0.0.1 here; that is all these checks may object to.
     app.selfcheck._probe = lambda: False
     app.selfcheck._ports = lambda: {app.cfg.http_port, app.cfg.https_port}
@@ -141,8 +144,8 @@ def test_a_password_on_disk_fails_the_check(st):
 
 
 def flow_line(action, at):
-    return ("2 000000000000 eni-1 10.0.0.4 1.1.1.1 40000 443 6 3 180 %d %d %s OK vpc-1 subnet-1 i-test 2 IPv4 "
-            "10.0.0.4 1.1.1.1 eu-north-1 egress 8" % (at, at + 60, action))
+    return (f"2 000000000000 eni-1 10.0.0.4 1.1.1.1 40000 443 6 3 180 {at} {at + 60} {action} OK vpc-1 subnet-1 "
+            "i-test 2 IPv4 10.0.0.4 1.1.1.1 eu-north-1 egress 8")
 
 
 @pytest.mark.parametrize("action,age,expect", [
@@ -154,9 +157,12 @@ def test_flow_logs_show_the_refused_attempt(st, action, age, expect):
     at = now - age
     if action:
         t = time.gmtime(at + 600)
-        st.s3.bucket.put("AWSLogs/000000000000/vpcflowlogs/eu-north-1/%s/000000000000_vpcflowlogs_eu-north-1_fl-1_%sZ_a.log.gz"
-                         % (time.strftime("%Y/%m/%d", t), time.strftime("%Y%m%dT%H%M", t)),
-                         gzip.compress(("version account-id\n" + flow_line(action, at)).encode()))
+        st.s3.bucket.put(
+            "AWSLogs/000000000000/vpcflowlogs/eu-north-1/{}/000000000000_vpcflowlogs_eu-north-1_fl-1_{}Z_a.log.gz".format(
+                time.strftime("%Y/%m/%d", t), time.strftime("%Y%m%dT%H%M", t)
+            ),
+            gzip.compress(("version account-id\n" + flow_line(action, at)).encode()),
+        )
     bad, state = [], {}
     st.check_flow_logs(state, at, now, bad)
     assert bad == expect and (state.get("egress_seen") == at) == (action == "REJECT")
@@ -185,13 +191,13 @@ VALUES = ["203.0.113.77", "10.9.8.7", ACCOUNT, IID, "honeypot-logs-123456789012-
 
 def _encodings(v):
     raw = v.encode()
-    yield from (v, v.upper(), v.lower(), "".join("%%%02X" % b for b in raw), raw.hex(), raw.hex().upper(),
-                "".join("\\x%02x" % b for b in raw))
+    yield from (v, v.upper(), v.lower(), "".join(f"%{b:02X}" for b in raw), raw.hex(), raw.hex().upper(),
+                "".join(f"\\x{b:02x}" for b in raw))
     for pre in (b"", b"a", b"ab"):
         yield base64.b64encode(pre + raw + b"zz").decode()
         yield base64.urlsafe_b64encode(pre + raw).decode().rstrip("=")
     yield base64.b64encode(base64.b64encode(raw)).decode()
-    yield "%25" + "%25".join("%02x" % b for b in raw)
+    yield "%25" + "%25".join(f"{b:02x}" for b in raw)
 
 
 @pytest.mark.parametrize("value", VALUES)
@@ -200,7 +206,7 @@ def test_no_identity_value_gets_through_in_any_form(value):
     for form in _encodings(value):
         s = "GET /x?a=" + form + "&b=1"
         out = f.text(s)
-        assert out != s and form not in out or f.leaks(out), form
+        assert (out != s and form not in out) or f.leaks(out), form
         assert value.lower() not in out.lower(), form
 
 
@@ -254,7 +260,7 @@ def rp(tmp_path, monkeypatch):
 
     def status(**kw):
         doc = {"identity": ["Quillo Vantage"], "at": NOW + 30 * 86400, "operators": []}
-        s3.bucket.put("status/%s.json" % IID, json.dumps(dict(doc, **kw)).encode())
+        s3.bucket.put(f"status/{IID}.json", json.dumps(dict(doc, **kw)).encode())
 
     status()
     mod.status = status
@@ -264,7 +270,7 @@ def rp(tmp_path, monkeypatch):
         mod.n += 1
         t = time.gmtime(ts)
         body = "\n".join(export_lines(rows_, kind)) + "\n"
-        s3.bucket.put("captures/%s/%s/%s_%sZ_%08x.m1.jsonl.gz" % (
+        s3.bucket.put("captures/{}/{}/{}_{}Z_{:08x}.m1.jsonl.gz".format(
             IID, time.strftime("%Y/%m/%d", t), kind, time.strftime("%Y%m%dT%H%M%S", t), mod.n),
             gzip.compress(body.encode()))
 
@@ -279,7 +285,7 @@ def rp(tmp_path, monkeypatch):
 
 def validate(doc):
     import jsonschema
-    schema = json.load(open(os.path.join(ROOT, "schemas", "cygne-report-1.json"), encoding="utf-8"))
+    schema = json.loads(pathlib.Path(os.path.join(ROOT, "schemas", "cygne-report-1.json")).read_text(encoding="utf-8"))
     jsonschema.Draft202012Validator(schema, format_checker=jsonschema.FormatChecker()).validate(doc)
 
 
@@ -326,11 +332,19 @@ def test_deep_encodings_are_held(rp):
     assert len(doc["observations"]) == 1 and doc["held"] == {"identity": 1}
 
 
-@pytest.mark.parametrize("change,reason", [
-    ({"operator": 1}, None), ({"operator": 2}, None), ({"held": "time"}, "failed_check"),
-    ({"unverified": 1}, "unverified"), ({"unverified": None}, "unverified"), ({"rules_version": "2020.1.1"}, "rules_version"),
-    ({"src_ip": "10.0.0.1"}, "failed_check"), ({"rules_json": "[]"}, "failed_check"),
-])
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ({"operator": 1}, None),
+        ({"operator": 2}, None),
+        ({"held": "time"}, "failed_check"),
+        ({"unverified": 1}, "unverified"),
+        ({"unverified": None}, "unverified"),
+        ({"rules_version": "2020.1.1"}, "rules_version"),
+        ({"src_ip": "10.0.0.1"}, "failed_check"),
+        ({"rules_json": "[]"}, "failed_check"),
+    ],
+)
 def test_records_that_must_stay(rp, change, reason):
     bad = row(path="/x", query="f=../../etc/passwd")
     bad.update(change)
@@ -368,8 +382,8 @@ def test_keeps_its_place_when_a_write_fails(rp, monkeypatch):
 
 
 def test_daily_quota(rp):
-    rp.put([row(ts=NOW - 60 + i / 1000, path="/x", query="f=../../etc/passwd&i=%d" % i,
-                src_ip="9.9.9.%d" % (i % 10 + 1)) for i in range(230)])
+    rp.put([row(ts=NOW - 60 + i / 1000, path="/x", query=f"f=../../etc/passwd&i={i}",
+                src_ip=f"9.9.9.{i % 10 + 1}") for i in range(230)])
     rp.handler({}, None)
     rp.put([row(path="/y", query="f=../../etc/passwd")])
     rp.handler({}, None)
@@ -394,7 +408,7 @@ def test_cursor_moves_on_and_reads_every_file(rp):
 
 
 def test_report_function_cannot_send():
-    text = open(os.path.join(ROOT, "lambdas", "report.py"), encoding="utf-8").read()
+    text = pathlib.Path(os.path.join(ROOT, "lambdas", "report.py")).read_text(encoding="utf-8")
     assert not re.search(r"https?://|urllib|http\.client|import socket|import requests", text)
 
 
@@ -407,7 +421,17 @@ def test_report_zip_runs_alone(tmp_path):
     path, sha = build_lambda.build_zip("report", str(tmp_path))
     assert build_lambda.build_zip("report", str(tmp_path / "b"))[1] == sha
     zipfile.ZipFile(path).extractall(tmp_path / "x")
-    p = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import report; "
-                        "print(report.rules.load().version)", str(tmp_path / "x")], capture_output=True, text=True)
+    p = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            ("import sys; sys.path.insert(0, sys.argv[1]); import report; print(report.rules.load().version)"),
+            str(tmp_path / "x"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert p.stdout.strip() == RULES.version, p.stderr
     assert checks.PRIVATE  # the module the zip shares

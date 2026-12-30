@@ -5,12 +5,13 @@ from __future__ import annotations
 import datetime
 import io
 import os
+from typing import ClassVar
 
 from honeypot.server import LocalBucket
 
 
 class Missing(Exception):
-    response = {"Error": {"Code": "NoSuchKey"}}
+    response: ClassVar = {"Error": {"Code": "NoSuchKey"}}
 
 
 class FakeS3:

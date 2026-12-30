@@ -17,7 +17,7 @@ import socket
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 from . import checks
 from .intel import _get_missing_ok
@@ -43,9 +43,9 @@ def can_connect_out(addr=EGRESS_PROBE, timeout: float = 4.0) -> bool:
         return False
 
 
-def listening_ports(paths=("/proc/net/tcp", "/proc/net/tcp6")) -> Optional[Set[int]]:
+def listening_ports(paths=("/proc/net/tcp", "/proc/net/tcp6")) -> set[int] | None:
     """TCP ports open to other machines, or None where /proc does not say."""
-    out: Set[int] = set()
+    out: set[int] = set()
     read = False
     for path in paths:
         try:
@@ -71,16 +71,16 @@ class SelfCheck:
         self._probe = probe
         self._ports = ports
         self._lock = threading.Lock()
-        self._markers: Set[str] = set()
-        self._used: Set[str] = set()
-        self.passwords: List[str] = []
-        self._scanned: Set[str] = set()
-        self._etag: Optional[str] = None
-        self.result: Dict[str, Any] = {}
-        self.own: Dict[str, Any] = {}  # check name -> {"ok": bool, "at": time}
+        self._markers: set[str] = set()
+        self._used: set[str] = set()
+        self.passwords: list[str] = []
+        self._scanned: set[str] = set()
+        self._etag: str | None = None
+        self.result: dict[str, Any] = {}
+        self.own: dict[str, Any] = {}  # check name -> {"ok": bool, "at": time}
 
     # -- markers ----------------------------------------------------------------
-    def take(self, value: Optional[str]) -> bool:
+    def take(self, value: str | None) -> bool:
         """True when value is an announced marker that was not used before."""
         if not value or len(value) > 128:
             return False
@@ -94,7 +94,7 @@ class SelfCheck:
 
     # -- state ------------------------------------------------------------------
     @property
-    def last_pass(self) -> Optional[float]:
+    def last_pass(self) -> float | None:
         v = self.result.get("last_pass")
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
@@ -103,7 +103,7 @@ class SelfCheck:
         failures, at = self.result.get("failures"), self.result.get("at")
         if not isinstance(at, (int, float)) or isinstance(at, bool):
             at = self.app.started
-        return (isinstance(failures, int) and failures > FAILURES_ALLOWED
+        return ((isinstance(failures, int) and failures > FAILURES_ALLOWED)
                 or time.time() - at > RESULT_MAX_AGE_S or not self.own_ok)
 
     @property
@@ -132,7 +132,7 @@ class SelfCheck:
         if fresh:
             self.scan(fresh)
 
-    def scan(self, passwords: List[str]) -> None:
+    def scan(self, passwords: list[str]) -> None:
         """Look for used test passwords in the recent rows of SQLite."""
         store, last, bad = self.app.store, 0, 0
         first = store.query("SELECT MIN(id) AS i FROM requests WHERE ts >= ?", (time.time() - 3 * HOUR_S,))[0]["i"]
@@ -177,4 +177,4 @@ class SelfCheck:
                        "application/json")
 
 
-__all__ = ["SelfCheck", "SELF_TEST", "CONTROL_KEY", "MARKER_HEADER", "STATUS_PREFIX"]
+__all__ = ["CONTROL_KEY", "MARKER_HEADER", "SELF_TEST", "STATUS_PREFIX", "SelfCheck"]

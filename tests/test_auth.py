@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import json
-import threading
 from urllib.parse import urlencode
 
 import pytest
-from argon2 import PasswordHasher, Type
+from argon2 import PasswordHasher
 
 from honeypot import auth
 from honeypot.store import Store
@@ -42,7 +41,7 @@ def test_generated_password_shape():
     pw = make_credential.generate_password()
     assert len(pw) == 120 == auth.PASSWORD_MAX
     assert auth.PASSWORD_ALPHABET_RE.match(pw)
-    assert len(set(make_credential.generate_password() for _ in range(5))) == 5
+    assert len({make_credential.generate_password() for _ in range(5)}) == 5
 
 
 def test_generated_hash_is_strong(operator_secret):
@@ -144,7 +143,14 @@ def test_correct_credential(op, operator_secret):
 
 def test_wrong_password_and_wrong_user(op, operator_secret):
     assert op.attempt("198.51.100.1", "op-tester", operator_secret["password"][:16]) == "failed"
-    assert op.attempt("198.51.100.1", "op-tester", operator_secret["password"][:-1] + ("~" if operator_secret["password"][-1] != "~" else "!")) == "failed"
+    assert (
+        op.attempt(
+            "198.51.100.1",
+            "op-tester",
+            operator_secret["password"][:-1] + ("~" if operator_secret["password"][-1] != "~" else "!"),
+        )
+        == "failed"
+    )
     assert op.attempt("198.51.100.1", "admin", operator_secret["password"]) == "failed"
 
 

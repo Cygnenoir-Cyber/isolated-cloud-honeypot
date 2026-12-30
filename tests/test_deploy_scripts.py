@@ -7,6 +7,7 @@ import gzip
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import sys
 
@@ -81,7 +82,7 @@ class FakeCli:
         if cmd == ("s3api", "delete-objects"):
             path = args[args.index("--delete") + 1]
             assert path.startswith("file://")
-            for o in json.load(open(path[7:]))["Objects"]:
+            for o in json.loads(pathlib.Path(path[7:]).read_text(encoding="utf-8"))["Objects"]:
                 del self.objects[o["Key"]]
             return 0, "None\n", ""
         if cmd == ("s3", "cp"):
@@ -91,14 +92,14 @@ class FakeCli:
                     if not key.endswith(".m1.jsonl.gz"):
                         p = os.path.join(dst, *key.split("/")[1:])
                         os.makedirs(os.path.dirname(p), exist_ok=True)
-                        open(p, "wb").write(body)
+                        pathlib.Path(p).write_bytes(body)
             else:
                 for d, _, names in os.walk(src):
                     for n in names:
                         p = os.path.join(d, n)
                         key = "captures/" + os.path.relpath(p, src).replace(os.sep, "/")
                         if key not in self.lose:
-                            self.objects[key] = open(p, "rb").read()
+                            self.objects[key] = pathlib.Path(p).read_bytes()
             return 0, "", ""
         if cmd == ("cloudformation", "deploy"):
             self.stack_exists = True
@@ -151,7 +152,7 @@ def run_deploy(argv, cli, profile=None, made=None, geo=(CITY, ASN), lookups=None
         return __file__, "ab" * 32
 
     def credential(path, password_file):
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             json.dump({"username": "op-test", "hash": "x"}, fh)
         if made is not None:
             made.append((path, password_file))
@@ -166,7 +167,7 @@ BASE = ["--stack", "honeypot", "--region", "eu-north-1"]
 
 def test_profile_goes_on_every_call():
     cli = FakeCli()
-    run_deploy(BASE + ["--profile", "honeypot-admin"], cli)
+    run_deploy([*BASE, "--profile", "honeypot-admin"], cli)
     assert cli.calls
     for call in cli.calls:
         assert call[:5] == ["aws", "--region", "eu-north-1", "--profile", "honeypot-admin"], call
@@ -216,7 +217,7 @@ def test_rotate_password_makes_a_new_credential(tmp_path):
     cli = FakeCli(stack_exists=True, credential_key="operator/credential-old.json", release_uploaded=True)
     made = []
     pw = str(tmp_path / "pw.txt")
-    run_deploy(BASE + ["--rotate-password", "--password-file", pw], cli, made=made)
+    run_deploy([*BASE, "--rotate-password", "--password-file", pw], cli, made=made)
     assert made and made[0][1] == pw
     key = overrides(cli.named("cloudformation", "deploy")[0])["CredentialKey"]
     assert key != "operator/credential-old.json" and key.startswith("operator/credential-")
@@ -226,18 +227,18 @@ def test_password_file_must_not_exist(tmp_path):
     pw = tmp_path / "pw.txt"
     pw.write_text("x")
     with pytest.raises(aws_mod.AwsError):
-        run_deploy(BASE + ["--rotate-password", "--password-file", str(pw)], FakeCli(stack_exists=True))
+        run_deploy([*BASE, "--rotate-password", "--password-file", str(pw)], FakeCli(stack_exists=True))
 
 
 def test_replace_adds_a_token():
     cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
-    run_deploy(BASE + ["--replace"], cli)
+    run_deploy([*BASE, "--replace"], cli)
     assert overrides(cli.named("cloudformation", "deploy")[0])["ReplacementToken"] == "20260102030405"
 
 
 def test_no_instance_clears_release():
     cli = FakeCli(stack_exists=True)
-    run_deploy(BASE + ["--no-instance"], cli)
+    run_deploy([*BASE, "--no-instance"], cli)
     ov = overrides(cli.named("cloudformation", "deploy")[0])
     assert ov["ReleaseKey"] == "" and ov["CredentialKey"] == ""
     assert cli.named("s3api", "put-object") == []
@@ -245,11 +246,28 @@ def test_no_instance_clears_release():
 
 def test_settings_map_to_parameters():
     cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
-    run_deploy(BASE + ["--log-destination", "both", "--central-bucket", "central-trail",
-                       "--central-region", "us-east-1", "--central-account", "111111111111",
-                       "--central-kms-key", "arn:aws:kms:us-east-1:111111111111:key/abc",
-                       "--instance-type", "t4g.micro", "--site-name", "Acme Data Exchange",
-                       "--retention-days", "30"], cli)
+    run_deploy(
+        [
+            *BASE,
+            "--log-destination",
+            "both",
+            "--central-bucket",
+            "central-trail",
+            "--central-region",
+            "us-east-1",
+            "--central-account",
+            "111111111111",
+            "--central-kms-key",
+            "arn:aws:kms:us-east-1:111111111111:key/abc",
+            "--instance-type",
+            "t4g.micro",
+            "--site-name",
+            "Acme Data Exchange",
+            "--retention-days",
+            "30",
+        ],
+        cli,
+    )
     ov = overrides(cli.named("cloudformation", "deploy")[0])
     assert ov["LogDestination"] == "both"
     assert ov["CentralBucketName"] == "central-trail"
@@ -263,7 +281,7 @@ def test_settings_map_to_parameters():
 
 def test_x86_instance_type_picks_x86_image():
     cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
-    run_deploy(BASE + ["--instance-type", "t3.micro"], cli)
+    run_deploy([*BASE, "--instance-type", "t3.micro"], cli)
     assert overrides(cli.named("cloudformation", "deploy")[0])["ImageId"].endswith("x86_64")
 
 
@@ -317,7 +335,7 @@ def test_first_call_checks_for_cli_v2():
 def test_cli_v1_is_refused_before_any_aws_call(version):
     cli = FakeCli(version=version)
     with pytest.raises(aws_mod.AwsError, match="v2"):
-        run_deploy(BASE + ["--profile", "mss"], cli)
+        run_deploy([*BASE, "--profile", "mss"], cli)
     assert cli.calls == []
     aws = aws_mod.Aws("eu-north-1", "mss", runner=FakeCli(version=version))
     with pytest.raises(aws_mod.AwsError, match="v2"):
@@ -328,7 +346,7 @@ def test_first_credential_call_leaves_the_mfa_prompt_on_the_terminal():
     # An assume-role profile with mfa_serial prompts on the first call; it must
     # not be swallowed by a captured stderr.
     cli = FakeCli()
-    run_deploy(BASE + ["--profile", "mss"], cli)
+    run_deploy([*BASE, "--profile", "mss"], cli)
     assert cli.named("sts", "get-caller-identity") == [cli.calls[0]]
     assert cli.modes[:2] == ["capture", "stdout"]  # version check, then identity
 
@@ -342,14 +360,14 @@ def test_failed_credentials_stop_before_anything_else():
             return super().__call__(argv, mode)
     cli = NoCreds()
     with pytest.raises(aws_mod.AwsError, match="profile mss"):
-        run_deploy(BASE + ["--profile", "mss"], cli)
+        run_deploy([*BASE, "--profile", "mss"], cli)
     assert len(cli.calls) == 1
 
 
 def test_lookups_pass_geo_and_function_keys():
     cli = FakeCli(stack_exists=True, credential_key="operator/c.json")
     seen = []
-    run_deploy(BASE + ["--abuseipdb-daily-budget", "500"], cli, lookups=seen)
+    run_deploy([*BASE, "--abuseipdb-daily-budget", "500"], cli, lookups=seen)
     ov = overrides(cli.named("cloudformation", "deploy")[0])
     assert ov["GeoCityDbKey"] == CITY and ov["GeoAsnDbKey"] == ASN
     assert ov["IntelCodeKey"] == INTEL_KEY
@@ -376,19 +394,21 @@ def test_geo_download_failure_keeps_current_setting(capsys):
         raise sys.modules["geo_db"].GeoDbError("download of x failed: HTTP 503")
 
     deploy_mod.deploy(args, aws, bundle_fn=lambda w: (__file__, "ab" * 32),
-                      credential_fn=lambda p, f: open(p, "w").write("{}"), now=lambda: NOW,
+                      credential_fn=lambda p, f: pathlib.Path(p).write_text("{}", encoding="utf-8"), now=lambda: NOW,
                       geo_fn=geo_fn, lambda_fn=lambda d: (__file__, "cd" * 32),
                       zip_fn=lambda n, d: (__file__, "ef" * 32))
     ov = overrides(cli.named("cloudformation", "deploy")[0])
     assert "GeoCityDbKey" not in ov and "GeoAsnDbKey" not in ov
     out = capsys.readouterr().out
-    assert "location databases could not be downloaded: download of x failed: HTTP 503; keeping the current setting" in out
+    assert (
+        "location databases could not be downloaded: download of x failed: HTTP 503; keeping the current setting" in out
+    )
 
 
 def test_no_geo_and_no_abuseipdb_clear_the_keys():
     cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=True)
     seen = []
-    run_deploy(BASE + ["--no-geo", "--no-abuseipdb"], cli, lookups=seen)
+    run_deploy([*BASE, "--no-geo", "--no-abuseipdb"], cli, lookups=seen)
     ov = overrides(cli.named("cloudformation", "deploy")[0])
     assert ov["GeoCityDbKey"] == "" and ov["GeoAsnDbKey"] == "" and ov["IntelCodeKey"] == ""
     assert seen == []
@@ -397,7 +417,7 @@ def test_no_geo_and_no_abuseipdb_clear_the_keys():
 @pytest.mark.parametrize("bad", ["0", "1001", "many"])
 def test_daily_budget_range(bad, capsys):
     with pytest.raises(SystemExit):
-        deploy_mod.parse_args(BASE + ["--abuseipdb-daily-budget", bad])
+        deploy_mod.parse_args([*BASE, "--abuseipdb-daily-budget", bad])
 
 
 def test_default_hooks_are_the_script_modules():
@@ -425,21 +445,21 @@ def test_reporting_is_off_by_default_and_uploads_nothing_for_it():
 
 def test_dry_run_stays_on_across_updates_until_switched_off():
     cli = upgraded()
-    run_deploy(BASE + ["--reporting", "dry-run"], cli)
+    run_deploy([*BASE, "--reporting", "dry-run"], cli)
     ov = overrides(cli.named("cloudformation", "deploy")[0])
     assert ov["Reporting"] == "dry-run" and ov["ReportCodeKey"].startswith("lambda/report-")
     cli = upgraded(Reporting="dry-run")
     run_deploy(BASE, cli)
     assert overrides(cli.named("cloudformation", "deploy")[0])["Reporting"] == "dry-run"
     cli = upgraded(Reporting="dry-run")
-    run_deploy(BASE + ["--reporting", "off"], cli)
+    run_deploy([*BASE, "--reporting", "off"], cli)
     assert overrides(cli.named("cloudformation", "deploy")[0])["Reporting"] == "off"
 
 
 def test_reporting_on_is_refused_before_any_call():
     cli = FakeCli()
     with pytest.raises(aws_mod.AwsError, match="not available yet"):
-        run_deploy(BASE + ["--reporting", "on"], cli)
+        run_deploy([*BASE, "--reporting", "on"], cli)
     assert cli.calls == []
 
 
@@ -486,7 +506,7 @@ def test_update_masks_old_capture_files(capsys):
     assert set(cli.objects) == {OLD.replace(".jsonl", ".m1.jsonl"), OLD_CONN.replace(".jsonl", ".m1.jsonl"),
                                 CLEAN, "captures/notes.txt"}
     text = gzip.decompress(cli.objects[OLD.replace(".jsonl", ".m1.jsonl")]).decode()
-    assert PASSWORD not in text and "bob@" not in text and "masked:%d:" % len(PASSWORD) in text
+    assert PASSWORD not in text and "bob@" not in text and f"masked:{len(PASSWORD)}:" in text
     assert len(text.strip().split("\n")) == 2 and "8.8.8.8" in text
     assert cli.objects[CLEAN] == b"left alone"
     assert "1 unreadable lines dropped" in capsys.readouterr().out
@@ -497,7 +517,7 @@ def test_update_masks_old_capture_files(capsys):
 
 def test_old_captures_can_be_deleted_instead():
     cli = with_old_files()
-    run_deploy(BASE + ["--old-captures", "delete"], cli)
+    run_deploy([*BASE, "--old-captures", "delete"], cli)
     assert set(cli.objects) == {CLEAN, "captures/notes.txt"}
     assert cli.named("s3", "cp") == []
 

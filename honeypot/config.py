@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Dict, Optional
+from typing import Any
 
 from .cygne_access import ACCOUNT_RE, REGION_RE, TARGET_RE
 from .persona import SEED_RE
@@ -20,7 +20,7 @@ class ConfigError(ValueError):
 
 
 class Config:
-    def __init__(self, data: Dict[str, Any]) -> None:
+    def __init__(self, data: dict[str, Any]) -> None:
         g = data.get
         self.site_name: str = str(g("site_name", "") or "")[:64]  # empty = the persona's own
         self.server_header: str = re.sub(r"[^\x20-\x7e]", "", str(g("server_header", "") or ""))[:64]
@@ -29,11 +29,11 @@ class Config:
         self.account_id: str = str(g("account_id", ""))
         self.region: str = str(g("region", ""))
         self.instance_id: str = str(g("instance_id", "local"))[:64]
-        self.bind: str = g("bind", "0.0.0.0")
+        self.bind: str = g("bind", "0.0.0.0")  # nosec B104 - a honeypot listens for everyone
         self.http_port: int = int(g("http_port", 80))
         self.https_port: int = int(g("https_port", 443))
-        self.tls_cert: Optional[str] = g("tls_cert")
-        self.tls_key: Optional[str] = g("tls_key")
+        self.tls_cert: str | None = g("tls_cert")
+        self.tls_key: str | None = g("tls_key")
         self.db_path: str = g("db_path", "/var/lib/honeypot/captures.db")
         self.credential_path: str = g("credential_path", "/var/lib/honeypot/credential.json")
         # Random per install; everything a visitor sees is generated from it.
@@ -94,6 +94,6 @@ class Config:
             raise ConfigError("max_connections out of range")
 
     @classmethod
-    def load(cls, path: str) -> "Config":
-        with open(path, "r", encoding="utf-8") as fh:
+    def load(cls, path: str) -> Config:
+        with open(path, encoding="utf-8") as fh:
             return cls(json.load(fh))

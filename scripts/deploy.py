@@ -29,17 +29,17 @@ import json
 import os
 import secrets
 import string
-import subprocess
+import subprocess  # nosec B404 - fixed commands, no shell
 import sys
 import tempfile
 from importlib.util import find_spec
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _aws import Aws, AwsError, check_stack_name  # noqa: E402
-import build_lambda  # noqa: E402
-import clean_captures  # noqa: E402
-import geo_db  # noqa: E402
+import build_lambda
+import clean_captures
+import geo_db
+from _aws import Aws, AwsError, check_stack_name
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(ROOT, "cloudformation", "honeypot.yaml")
@@ -65,38 +65,38 @@ SETTINGS = (
 )
 
 # build_bundle(wheels_dir) -> (path, sha256)
-BundleFn = Callable[[Optional[str]], Tuple[str, str]]
+BundleFn = Callable[[Optional[str]], tuple[str, str]]
 # make_credential(out_path, password_file)
 CredentialFn = Callable[[str, Optional[str]], None]
 # ensure_geo_dbs(aws, bucket, cache_dir, now) -> (city_key, asn_key), ("", "") if unavailable
-GeoFn = Callable[[Aws, str, str, datetime.datetime], Tuple[str, str]]
+GeoFn = Callable[[Aws, str, str, datetime.datetime], tuple[str, str]]
 # build_intel_zip(out_dir) -> (path, sha256)
-LambdaFn = Callable[[str], Tuple[str, str]]
+LambdaFn = Callable[[str], tuple[str, str]]
 # build_zip(name, out_dir) -> (path, sha256)
-ZipFn = Callable[[str, str], Tuple[str, str]]
+ZipFn = Callable[[str, str], tuple[str, str]]
 
 
 def say(msg: str) -> None:
     print(msg, flush=True)
 
 
-def build_bundle(wheels_dir: Optional[str]) -> Tuple[str, str]:
+def build_bundle(wheels_dir: str | None) -> tuple[str, str]:
     cmd = [sys.executable, os.path.join(ROOT, "scripts", "build_bundle.py")]
     if wheels_dir:
         cmd += ["--wheels-dir", wheels_dir]
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=False)  # nosec B603 - fixed command, no shell
     if p.returncode != 0:
         raise AwsError("building the release bundle failed")
     info = json.loads(p.stdout.strip().splitlines()[-1])
     return info["path"], info["sha256"]
 
 
-def make_credential(out_path: str, password_file: Optional[str]) -> None:
+def make_credential(out_path: str, password_file: str | None) -> None:
     cmd = [sys.executable, os.path.join(ROOT, "scripts", "make_credential.py"), "--out", out_path]
     if password_file:
         cmd += ["--password-file", password_file]
     # stderr stays on the terminal: that is where the password is shown once.
-    if subprocess.run(cmd).returncode != 0:
+    if subprocess.run(cmd, check=False).returncode != 0:  # nosec B603 - fixed command, no shell
         raise AwsError("making the operator credential failed")
 
 
@@ -110,7 +110,7 @@ def daily_budget(text: str) -> int:
     return n
 
 
-def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="deploy.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--stack", required=True, help="CloudFormation stack name")
@@ -160,13 +160,13 @@ def new_sensor_id() -> str:
     return "cn-" + "".join(secrets.choice(alphabet) for _ in range(8)) + "-s01"
 
 
-def random_network() -> List[str]:
+def random_network() -> list[str]:
     """A private /24 for a new VPC, so installs do not share an address range."""
     net = f"10.{secrets.randbelow(256)}.{secrets.randbelow(256)}.0"
     return [f"VpcCidr={net}/24", f"SubnetCidr={net}/{secrets.choice((25, 26, 27))}"]
 
 
-def setting_overrides(args: argparse.Namespace) -> List[str]:
+def setting_overrides(args: argparse.Namespace) -> list[str]:
     out = [f"{param}={getattr(args, attr)}" for attr, param in SETTINGS
            if getattr(args, attr) is not None]
     if args.instance_type:
@@ -201,7 +201,7 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
     if not prefix_list.startswith("pl-"):
         raise AwsError(f"could not find the S3 prefix list in {aws.region}")
 
-    def cfn_deploy(extra: List[str]) -> None:
+    def cfn_deploy(extra: list[str]) -> None:
         aws.stream("cloudformation", "deploy", "--stack-name", stack, "--template-file", TEMPLATE,
                    "--capabilities", "CAPABILITY_IAM", "--no-fail-on-empty-changeset",
                    "--parameter-overrides", f"S3PrefixListId={prefix_list}", *overrides, *extra)
@@ -238,7 +238,7 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
                  "--body", bundle_path, "--content-type", "application/gzip")
         say(f"   uploaded {release_key}")
 
-    lookups: List[str] = []
+    lookups: list[str] = []
     if args.no_geo:
         lookups += ["GeoCityDbKey=", "GeoAsnDbKey="]
     else:
@@ -316,7 +316,7 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
     say("above (self-signed certificate) and sign in with the operator credential.")
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         if not args.no_instance and find_spec("argon2") is None:

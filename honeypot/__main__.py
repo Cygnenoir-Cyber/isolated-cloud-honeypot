@@ -21,7 +21,7 @@ def main(argv=None) -> int:
         print("warning: no operator credential; /login will never succeed", file=sys.stderr)
     stop = threading.Event()
 
-    def _stop(signum, frame):  # noqa: ARG001
+    def _stop(signum, frame):
         stop.set()
 
     signal.signal(signal.SIGTERM, _stop)

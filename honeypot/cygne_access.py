@@ -17,7 +17,8 @@ import string
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any, Callable
 from urllib.parse import unquote_plus
 
 SCHEMA = "cygne.access/1"
@@ -57,18 +58,18 @@ LIMITS = {"route": 2048, "path": 4096, "query": 4096, "user_agent": 1024,
 _B62 = string.digits + string.ascii_uppercase + string.ascii_lowercase
 
 
-def _utc(now: Optional[float] = None) -> dt.datetime:
+def _utc(now: float | None = None) -> dt.datetime:
     return dt.datetime.fromtimestamp(time.time() if now is None else now, dt.timezone.utc)
 
 
-def _clip(value: Optional[str], limit: int) -> Optional[str]:
+def _clip(value: str | None, limit: int) -> str | None:
     if value is None:
         return None
     value = str(value)
     return value[:limit]
 
 
-def redact_query(query: Optional[str]) -> Optional[str]:
+def redact_query(query: str | None) -> str | None:
     """Replace the value of every token-like parameter with REDACTED."""
     if not query:
         return None
@@ -80,7 +81,7 @@ def redact_query(query: Optional[str]) -> Optional[str]:
         name = part.partition("=")[0]
         try:
             decoded = unquote_plus(name)
-        except Exception:  # pragma: no cover - unquote_plus does not raise on str
+        except Exception:  # noqa: BLE001  # pragma: no cover - unquote_plus does not raise on str
             decoded = name
         out.append(name + "=" + REDACTED if SENSITIVE_PARAM_RE.search(decoded) else part)
     return "&".join(out) or None
@@ -95,21 +96,21 @@ def record(
     source_ip: str,
     account: str,
     region: str,
-    path: Optional[str] = None,
-    query: Optional[str] = None,
-    user_agent: Optional[str] = None,
-    env: Optional[str] = None,
-    latency_ms: Optional[float] = None,
-    response_bytes: Optional[int] = None,
-    user: Optional[str] = None,
-    auth: Optional[str] = None,
-    actor: Optional[str] = None,
-    client: Optional[Mapping[str, Any]] = None,
-    dst: Optional[str] = None,
-    tags: Optional[Mapping[str, str]] = None,
-    event_time: Optional[float] = None,
-    event_id: Optional[str] = None,
-) -> Dict[str, Any]:
+    path: str | None = None,
+    query: str | None = None,
+    user_agent: str | None = None,
+    env: str | None = None,
+    latency_ms: float | None = None,
+    response_bytes: int | None = None,
+    user: str | None = None,
+    auth: str | None = None,
+    actor: str | None = None,
+    client: Mapping[str, Any] | None = None,
+    dst: str | None = None,
+    tags: Mapping[str, str] | None = None,
+    event_time: float | None = None,
+    event_id: str | None = None,
+) -> dict[str, Any]:
     """Build one record. Raises ValueError when a field breaks the format."""
     if not TARGET_RE.match(target or ""):
         raise ValueError("bad target")
@@ -131,7 +132,7 @@ def record(
         raise ValueError("bad dst")
 
     route = _clip(route, LIMITS["route"]) or "/"
-    cy: Dict[str, Any] = {
+    cy: dict[str, Any] = {
         "schema": SCHEMA,
         "target": target,
         "surface": "app_api",
@@ -149,7 +150,7 @@ def record(
         "dst": dst,
     }
     if client:
-        c: Dict[str, Any] = {}
+        c: dict[str, Any] = {}
         if client.get("first_party") is not None:
             c["first_party"] = bool(client["first_party"])
         if client.get("name"):
@@ -170,7 +171,7 @@ def record(
             cy["tags"] = clean
     cy = {k: v for k, v in cy.items() if v is not None}
 
-    rec: Dict[str, Any] = {
+    rec: dict[str, Any] = {
         "eventVersion": EVENT_VERSION,
         "eventTime": _utc(event_time).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "eventSource": EVENT_SOURCE,
@@ -189,7 +190,7 @@ def record(
     return rec
 
 
-def restamp(rec: Dict[str, Any], account: str, region: str) -> Dict[str, Any]:
+def restamp(rec: dict[str, Any], account: str, region: str) -> dict[str, Any]:
     """A copy of rec for another destination account and region."""
     out = dict(rec)
     out["recipientAccountId"] = account
@@ -207,7 +208,7 @@ def sortable_suffix(now: float) -> str:
     return head + "".join(secrets.choice(_B62) for _ in range(13))
 
 
-def object_key(account: str, region: str, now: Optional[float] = None) -> str:
+def object_key(account: str, region: str, now: float | None = None) -> str:
     """The S3 key for a file uploaded now. Build it right before the upload."""
     if not ACCOUNT_RE.match(str(account)) or not REGION_RE.match(str(region)):
         raise ValueError("bad account or region")
@@ -219,7 +220,7 @@ def object_key(account: str, region: str, now: Optional[float] = None) -> str:
     )
 
 
-def encode_file(lines: List[str]) -> bytes:
+def encode_file(lines: list[str]) -> bytes:
     """gzip of {"Records": [...]} from already serialized records."""
     return gzip.compress(('{"Records":[' + ",".join(lines) + "]}").encode("utf-8"))
 
@@ -232,7 +233,7 @@ class Destination:
     """One place files go: an account/region stamp, a key builder and a sink."""
 
     def __init__(self, name: str, account: str, region: str, sink: Sink,
-                 key_fn: Optional[Callable[[str, str, float], str]] = None) -> None:
+                 key_fn: Callable[[str, str, float], str] | None = None) -> None:
         if not ACCOUNT_RE.match(str(account)) or not REGION_RE.match(str(region)):
             raise ValueError("bad account or region for destination " + name)
         self.name = name
@@ -249,10 +250,10 @@ class Batcher:
     path only appends under a lock; gzip and upload run on the flush thread.
     """
 
-    def __init__(self, destinations: List[Destination], *, interval: float = 60.0,
+    def __init__(self, destinations: list[Destination], *, interval: float = 60.0,
                  max_buffer_bytes: int = 8 * 1024 * 1024,
                  clock: Callable[[], float] = time.time,
-                 on_error: Optional[Callable[[str, BaseException], None]] = None) -> None:
+                 on_error: Callable[[str, BaseException], None] | None = None) -> None:
         if not 60.0 <= interval <= 300.0:
             raise ValueError("interval must be 60 to 300 seconds")
         self.destinations = destinations
@@ -262,17 +263,17 @@ class Batcher:
         self.on_error = on_error
         self.dropped = 0
         self.files_written = 0
-        self._buf: List[Dict[str, Any]] = []
+        self._buf: list[dict[str, Any]] = []
         self._size = 0
-        self._first_at: Optional[float] = None
-        self._pending: Dict[str, List[str]] = {d.name: [] for d in destinations}
-        self._last_minute: Dict[str, str] = {}
+        self._first_at: float | None = None
+        self._pending: dict[str, list[str]] = {d.name: [] for d in destinations}
+        self._last_minute: dict[str, str] = {}
         self._lock = threading.Lock()
         self._flush_lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
-    def add(self, rec: Dict[str, Any]) -> bool:
+    def add(self, rec: dict[str, Any]) -> bool:
         n = len(json.dumps(rec, separators=(",", ":")).encode("utf-8"))
         if n >= MAX_RECORD_BYTES:
             self.dropped += 1
@@ -293,9 +294,9 @@ class Batcher:
                 return True
         return any(self._pending.values())
 
-    def flush(self, force: bool = False) -> List[str]:
+    def flush(self, force: bool = False) -> list[str]:
         """Write what is due. Returns the keys written."""
-        written: List[str] = []
+        written: list[str] = []
         with self._flush_lock:
             now = self.clock()
             if not force and not self._due(now):
@@ -325,7 +326,7 @@ class Batcher:
                 key = d.key_fn(d.account, d.region, now)
                 try:
                     d.sink(key, body)
-                except Exception as exc:  # keep lines for the next attempt
+                except Exception as exc:  # noqa: BLE001 - keep lines for the next attempt
                     if len(lines) > 200000:
                         self.dropped += len(lines) - 200000
                         del lines[:-200000]
@@ -338,20 +339,20 @@ class Batcher:
                 written.append(key)
         return written
 
-    def start(self, tick: float = 5.0) -> "Batcher":
+    def start(self, tick: float = 5.0) -> Batcher:
         if self._thread is None:
             def loop() -> None:
                 while not self._stop.wait(tick):
                     try:
                         self.flush()
-                    except Exception as exc:  # pragma: no cover - defensive
+                    except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
                         if self.on_error:
                             self.on_error("batcher", exc)
             self._thread = threading.Thread(target=loop, name="cygne-batcher", daemon=True)
             self._thread.start()
         return self
 
-    def close(self) -> List[str]:
+    def close(self) -> list[str]:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=10)

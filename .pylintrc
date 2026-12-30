@@ -1,0 +1,5 @@
+[MAIN]
+py-version=3.9
+
+[FORMAT]
+max-line-length=120

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import builtins
+import contextlib
 import datetime as dt
 import gzip
 import hashlib
@@ -13,14 +15,25 @@ import ssl
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable
 
-from . import (checks, cygne_access, fingerprint, geo, intel, masking, pages, persona, restore, rules, selfcheck,
-               site_pages)
+from . import (
+    checks,
+    cygne_access,
+    fingerprint,
+    geo,
+    intel,
+    masking,
+    pages,
+    persona,
+    restore,
+    rules,
+    selfcheck,
+    site_pages,
+)
 from .auth import OperatorAuth, load_credential
 from .config import Config
-from .handler import (BODY_SAMPLE, DST, HEADER_VALUE_MAX, HTML, JSON, NO_BODY_SAMPLE_ROUTES, TEXT, Handler,
-                      decoy_headers)
+from .handler import BODY_SAMPLE, DST, HEADER_VALUE_MAX, HTML, JSON, NO_BODY_SAMPLE_ROUTES, TEXT, Handler, decoy_headers
 from .masking import mask_username
 from .selfcheck import MARKER_HEADER
 from .store import OPERATOR, SELF_TEST, VISITOR, Store, export_lines
@@ -50,8 +63,8 @@ class Listener(http.server.ThreadingHTTPServer):
     request_queue_size = 128
     allow_reuse_address = True
 
-    def __init__(self, addr: Tuple[str, int], app: "App", name: str,
-                 tls_ctx: Optional[ssl.SSLContext] = None) -> None:
+    def __init__(self, addr: tuple[str, int], app: App, name: str,
+                 tls_ctx: ssl.SSLContext | None = None) -> None:
         self.app = app
         self.listener_name = name
         self.tls_ctx = tls_ctx
@@ -118,10 +131,8 @@ class Listener(http.server.ThreadingHTTPServer):
             self.local.tls = info
             self.RequestHandlerClass(conn, client_address, self)
         finally:
-            try:
+            with contextlib.suppress(OSError):
                 conn.close()
-            except OSError:
-                pass
 
 
 def tls_context(cert: str, key: str) -> ssl.SSLContext:
@@ -156,7 +167,7 @@ class LocalBucket:
 
     __call__ = put  # the earlier sink interface: sink(key, body)
 
-    def get(self, key: str, etag: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
+    def get(self, key: str, etag: str | None = None) -> tuple[bytes, str] | None:
         path = self._path(key)
         if not os.path.isfile(path):
             return None
@@ -167,9 +178,9 @@ class LocalBucket:
             return None
         return body, tag
 
-    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> List[str]:
+    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> builtins.list[str]:
         root = os.path.abspath(self.root)
-        keys: List[str] = []
+        keys: list[str] = []
         for dirpath, _, filenames in os.walk(root):
             for fn in filenames:
                 key = os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
@@ -177,7 +188,7 @@ class LocalBucket:
                     keys.append(key)
         return sorted(keys)[:max_keys * 20]
 
-    def list_prefixes(self, prefix: str) -> List[str]:
+    def list_prefixes(self, prefix: str) -> builtins.list[str]:
         """Common prefixes one level below prefix, like S3Bucket.list_prefixes:
         the directories there, e.g. "captures/i-0abc/" for "captures/"."""
         head, _, partial = prefix.rpartition("/")
@@ -211,10 +222,10 @@ class _SinkBucket:
 
     __call__ = put
 
-    def get(self, key: str, etag: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
+    def get(self, key: str, etag: str | None = None) -> tuple[bytes, str] | None:
         return None
 
-    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> List[str]:
+    def list(self, prefix: str, start_after: str = "", max_keys: int = 1000) -> builtins.list[str]:
         return []
 
     def delete(self, key: str) -> None:
@@ -240,9 +251,9 @@ INTEL_TICK_S = 15.0
 
 
 class App:
-    def __init__(self, cfg: Config, bucket_factory: Optional[Callable[[str], Any]] = None,
-                 sink_factory: Optional[Callable[[str], Callable[[str, bytes], None]]] = None,
-                 auth: Optional[OperatorAuth] = None, store: Optional[Store] = None) -> None:
+    def __init__(self, cfg: Config, bucket_factory: Callable[[str], Any] | None = None,
+                 sink_factory: Callable[[str], Callable[[str, bytes], None]] | None = None,
+                 auth: OperatorAuth | None = None, store: Store | None = None) -> None:
         self.cfg = cfg
         self.started = time.time()
         self.persona = persona.Persona(cfg.persona_seed, cfg.site_name, cfg.server_header)
@@ -268,7 +279,7 @@ class App:
         # The regional bucket: logs, captures, intel exchange, history restore.
         self.bucket = bucket_factory(cfg.regional_bucket)
         bucket_sink = self.bucket.put
-        dests: List[cygne_access.Destination] = []
+        dests: list[cygne_access.Destination] = []
         if cfg.log_destination in ("regional", "both"):
             dests.append(cygne_access.Destination("regional", cfg.account_id, cfg.region, bucket_sink))
         if cfg.log_destination in ("central", "both"):
@@ -276,7 +287,7 @@ class App:
                                                   bucket_sink, key_fn=outbox_key))
         self.batcher = cygne_access.Batcher(dests, interval=cfg.batch_interval,
                                             on_error=self._log_error)
-        self.geo: Optional[geo.Geo] = None
+        self.geo: geo.Geo | None = None
         if cfg.geo_city_db or cfg.geo_asn_db:
             try:
                 self.geo = geo.Geo(cfg.geo_city_db, cfg.geo_asn_db)
@@ -285,14 +296,14 @@ class App:
         # After an AbuseIPDB key is saved the console sets this a few minutes
         # ahead; until then intel_sync runs on every tick instead of every 5 min.
         self.intel_fast_until: float = 0.0
-        self.intel_state: Dict[str, str] = {}
+        self.intel_state: dict[str, str] = {}
         self._intel_synced = 0.0
-        self._jobs: List[_Job] = []
+        self._jobs: list[_Job] = []
         self._jobs_lock = threading.Lock()
         self._stop = threading.Event()
-        self._jobs_thread: Optional[threading.Thread] = None
-        self.restore_thread: Optional[threading.Thread] = None
-        self.listeners: List[Listener] = []
+        self._jobs_thread: threading.Thread | None = None
+        self.restore_thread: threading.Thread | None = None
+        self.listeners: list[Listener] = []
 
     def _default_bucket_factory(self) -> Callable[[str], Any]:
         if self.cfg.sink == "local":
@@ -305,7 +316,7 @@ class App:
     def _log_error(where: str, exc: BaseException) -> None:
         print(f"{where}: {exc!r}", file=sys.stderr)
 
-    def info(self) -> Dict[str, str]:
+    def info(self) -> dict[str, str]:
         return {
             "instance": self.cfg.instance_id,
             "region": self.cfg.region,
@@ -323,7 +334,7 @@ class App:
 
     # -- recording --------------------------------------------------------------
     def record_connection(self, server: Listener, client_address, kind: str,
-                          info: Optional[Dict[str, Any]], first: bytes) -> None:
+                          info: dict[str, Any] | None, first: bytes) -> None:
         info = info or {}
         try:
             self.store.add_connection({
@@ -335,10 +346,10 @@ class App:
         except Exception as exc:  # noqa: BLE001
             self._log_error("record_connection", exc)
 
-    def document(self, route: str) -> Optional[Tuple[bytes, str]]:
+    def document(self, route: str) -> tuple[bytes, str] | None:
         """(body, content type) of a fixed page, rendered once per start."""
         p = self.persona
-        make: Dict[str, Tuple[Callable[[Any], bytes], str]] = {
+        make: dict[str, tuple[Callable[[Any], bytes], str]] = {
             "/": (site_pages.landing, HTML), "/pricing": (site_pages.pricing, HTML),
             "/docs": (site_pages.docs, HTML), "/status": (site_pages.status, HTML),
             "/{stylesheet}": (site_pages.css, "text/css; charset=utf-8"),
@@ -419,11 +430,11 @@ class App:
         if kind_of != OPERATOR:
             why = checks.check_record(row, self.rules, time.time(), self.seen, self.selfcheck.passwords)
             if self.auth and attempted == self.auth.username:
-                why = why + ["operator_name"]  # the operator mistyping, or somebody who knows the name
+                why = [*why, "operator_name"]  # the operator mistyping, or somebody who knows the name
             row["held"] = ",".join(why) or None
         self.store.add_request(row)
         kind = fingerprint.client_kind(ua_class)
-        client: Dict[str, Any] = {"first_party": False}
+        client: dict[str, Any] = {"first_party": False}
         if ua_family not in ("none", "unknown"):
             client["name"] = ua_family
         if kind:
@@ -448,9 +459,9 @@ class App:
         self.batcher.add(rec)
 
     # -- capture export ---------------------------------------------------------
-    def export_captures(self) -> List[str]:
+    def export_captures(self) -> list[str]:
         """Write new rows to captures/<instance>/... as gzip JSON Lines."""
-        keys: List[str] = []
+        keys: list[str] = []
         for table, getter in (("requests", self.store.requests_after),
                               ("connections", self.store.connections_after)):
             last = int(self.store.get_meta("exported_" + table, "0") or 0)

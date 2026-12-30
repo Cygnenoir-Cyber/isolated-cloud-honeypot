@@ -38,6 +38,7 @@
 ### Task 1: Foundation (sequential, before all others)
 
 **Files:**
+
 - Modify: `honeypot/s3.py`, `honeypot/server.py`, `honeypot/store.py`, `honeypot/config.py`, `honeypot/handler.py`, `honeypot/pages.py`, `cloudformation/honeypot.yaml`, `deploy/install.sh`, `scripts/deploy.py`, `scripts/build_bundle.py`
 - Create (stubs, owned later): `honeypot/site_pages.py` (Task 2), `honeypot/console/__init__.py`, `honeypot/console/router.py` (Task 3), `honeypot/geo.py`, `honeypot/mmdb.py` (Task 4), `honeypot/intel.py` (Task 5), `honeypot/restore.py` (Task 6), `scripts/geo_db.py` (Task 4), `scripts/build_lambda.py`, `lambdas/abuseipdb_intel.py` (Task 5)
 - Test: `tests/test_foundation.py`; update `tests/test_app.py`, `tests/test_template.py`, `tests/test_deploy_scripts.py` where signatures move
@@ -99,6 +100,7 @@
 **Files:** Create `honeypot/console/pages.py`, `honeypot/console/api.py`, `honeypot/console/queries.py`, `honeypot/console/worldmap.py`, `honeypot/console/regions.py`, `honeypot/console/assets/console.css`, `console.js`, `honeypot.svg` (copy of `docs/superpowers/specs/assets/honeypot-logo.svg`), `cygne.png` (copy of `assets/cygne-logo-96.png`); modify `honeypot/console/router.py`; remove `console()` and console helpers from `honeypot/pages.py` only after `router.dispatch` no longer uses them. Test: `tests/test_console.py`.
 
 **Interfaces:**
+
 - Consumes: Task 1 route table, `Store.query`, `ip_geo`, `ip_intel`, `App.geo`, `intel.save_key`, `intel.remove_key`, `intel.status`, `App.intel_fast_until`, `CONSOLE_CSP`, `handler._session()`, `handler._console_csrf(th)`.
 - Produces: `queries.summary(store, since: float, until: float) -> Dict[str, Any]` (keys `requests`, `unique_ips`, `countries`, `flagged`, `canary_replays`, `login_attempts`, `logins_locked`, `series` with 12 buckets per metric, `top_countries` list of `(code, name, count)`, `client_mix` list of `(class, count)`), `queries.requests(store, after_id: int, limit: int, filters: Dict[str, str]) -> List[Dict[str, Any]]`, `queries.map_points(store, since: float) -> List[Dict[str, Any]]` (`lat`, `lon` rounded to 1 degree, `count`, `worst_score`, `label`), `queries.ip_profile(store, ip: str) -> Dict[str, Any]`; `worldmap.render(points, honeypot_region: str) -> str` (SVG text); `regions.COORDS: Dict[str, Tuple[float, float]]` for every commercial AWS region.
 
@@ -125,6 +127,7 @@ Rules: every query excludes `operator = 1`; range values `1h`, `24h`, `7d`, `30d
 **Files:** `lambdas/abuseipdb_intel.py`, `honeypot/intel.py`, `scripts/build_lambda.py`. Test: `tests/test_intel.py`, `tests/test_intel_lambda.py`.
 
 **Interfaces:** Consumes `Store.ips_for_intel`, `Store.upsert_intel`, `App.bucket` methods. Produces Task 1 signatures. Object formats (fixed):
+
 - `intel/config/abuseipdb.json`: `{"key": str, "saved_at": float}`.
 - `intel/pending/<instance>/<epoch>.json`: `{"ips": {"<ip>": count}}`.
 - `intel/cache/state.json`: `{"day": "YYYY-MM-DD", "checks_today": int, "backoff_until": float, "results": {"<ip>": {result}}}`.

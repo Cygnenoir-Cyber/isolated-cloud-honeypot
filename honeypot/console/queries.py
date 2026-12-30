@@ -14,9 +14,10 @@ from __future__ import annotations
 import ipaddress
 import re
 import time
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from collections.abc import Mapping, Sequence
+from typing import Any
 
-RANGES: Dict[str, int] = {"1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
+RANGES: dict[str, int] = {"1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 DEFAULT_RANGE = "24h"
 UA_CLASSES = ("ai_crawler", "ai_agent", "scanner", "crawler", "script", "automation", "browser", "none",
               "unknown")
@@ -89,16 +90,16 @@ def normalize_ip(value: Any) -> str:
     return str(addr)
 
 
-def _ip_spellings(ip: str) -> Tuple[str, ...]:
+def _ip_spellings(ip: str) -> tuple[str, ...]:
     """Every text form under which the source address may have been stored."""
     addr = ipaddress.ip_address(ip)
     if isinstance(addr, ipaddress.IPv4Address):
         n = int(addr)
-        return (ip, "::ffff:" + ip, "::ffff:{:x}:{:x}".format(n >> 16, n & 0xFFFF))
+        return (ip, "::ffff:" + ip, f"::ffff:{n >> 16:x}:{n & 0xFFFF:x}")
     return (ip, addr.exploded)
 
 
-def validate_range(value: Optional[str], now: Optional[float] = None) -> Tuple[float, float]:
+def validate_range(value: str | None, now: float | None = None) -> tuple[float, float]:
     """(since, until) for a range name; None means the default range."""
     if value is None:
         value = DEFAULT_RANGE
@@ -108,7 +109,7 @@ def validate_range(value: Optional[str], now: Optional[float] = None) -> Tuple[f
     return until - RANGES[value], until
 
 
-def range_name(value: Optional[str]) -> str:
+def range_name(value: str | None) -> str:
     """The canonical range name (never the caller's text)."""
     if value is None:
         return DEFAULT_RANGE
@@ -118,9 +119,9 @@ def range_name(value: Optional[str]) -> str:
     raise ValueError("bad range")
 
 
-def validate_filters(params: Mapping[str, str]) -> Dict[str, str]:
+def validate_filters(params: Mapping[str, str]) -> dict[str, str]:
     """Feed filters, each checked against its rule; anything else is rejected."""
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     for key, value in params.items():
         if key not in FILTER_KEYS or not isinstance(value, str):
             raise ValueError("bad filter")
@@ -156,26 +157,26 @@ def _display_ip(raw: Any) -> str:
         return str(raw or "")
 
 
-def _shape(row: Dict[str, Any]) -> Dict[str, Any]:
+def _shape(row: dict[str, Any]) -> dict[str, Any]:
     out = {k: _text(v) for k, v in row.items()}
     out["ip"] = _display_ip(row.get("src_ip"))
     out["band"] = band(row.get("score"))
     return out
 
 
-def _check_window(since: float, until: float) -> Tuple[float, float]:
+def _check_window(since: float, until: float) -> tuple[float, float]:
     since, until = float(since), float(until)
-    if not until > since:
+    if not until > since:  # also catches NaN
         raise ValueError("bad window")
     return since, until
 
 
-def _series(store: Any, sql_select: str, from_where: str, args: Tuple[Any, ...],
-            since: float, width: float) -> Dict[int, Dict[str, Any]]:
+def _series(store: Any, sql_select: str, from_where: str, args: tuple[Any, ...],
+            since: float, width: float) -> dict[int, dict[str, Any]]:
     rows = store.query(
         "SELECT CAST((r.ts - ?) / ? AS INTEGER) AS b, " + sql_select + " " + from_where
-        + " GROUP BY b", (since, width) + args)
-    out: Dict[int, Dict[str, Any]] = {}
+        + " GROUP BY b", (since, width, *args))
+    out: dict[int, dict[str, Any]] = {}
     for row in rows:
         b = min(max(_int(row.get("b")), 0), BUCKETS - 1)
         slot = out.setdefault(b, {})
@@ -186,13 +187,13 @@ def _series(store: Any, sql_select: str, from_where: str, args: Tuple[Any, ...],
 
 
 # -- summary ------------------------------------------------------------------
-def summary(store: Any, since: float, until: float) -> Dict[str, Any]:
+def summary(store: Any, since: float, until: float) -> dict[str, Any]:
     """Overview figures for [since, until): totals, 12 bucket series per
     metric, top countries and client mix."""
     since, until = _check_window(since, until)
     width = (until - since) / BUCKETS
     where = "WHERE r.ts >= ? AND r.ts < ? AND r.operator = 0"
-    args: Tuple[Any, ...] = (since, until)
+    args: tuple[Any, ...] = (since, until)
 
     base_sel = ("COUNT(*) AS requests, COUNT(DISTINCT " + _IP + ") AS unique_ips, "
                 "SUM(CASE WHEN " + _CANARY + " THEN 1 ELSE 0 END) AS canary_replays, "
@@ -210,10 +211,10 @@ def summary(store: Any, since: float, until: float) -> Dict[str, Any]:
     countries = store.query("SELECT " + geo_sel + " " + geo_from, args)[0]
     flagged = store.query("SELECT " + intel_sel + " " + intel_from, args)[0]
     unknown = store.query(
-        "SELECT COUNT(*) AS n FROM requests r " + _GEO + " " + where
+        "SELECT COUNT(*) AS n FROM requests r " + _GEO + " " + where  # nosec B608 - fixed names, values are bound
         + " AND (g.lat IS NULL OR g.lon IS NULL)", args)[0]
 
-    buckets: Dict[int, Dict[str, Any]] = {}
+    buckets: dict[int, dict[str, Any]] = {}
     for sel, frm in ((base_sel, base_from), (geo_sel, geo_from), (intel_sel, intel_from)):
         for b, vals in _series(store, sel, frm, args, since, width).items():
             buckets.setdefault(b, {}).update(vals)
@@ -222,12 +223,12 @@ def summary(store: Any, since: float, until: float) -> Dict[str, Any]:
     series = {m: [_int(buckets.get(b, {}).get(m)) for b in range(BUCKETS)] for m in metrics}
 
     top = store.query(
-        "SELECT g.country_code AS code, MAX(g.country_name) AS name, COUNT(*) AS n "
+        "SELECT g.country_code AS code, MAX(g.country_name) AS name, COUNT(*) AS n "  # nosec B608 - fixed names, values are bound
         "FROM requests r " + _GEO + " " + where
         + " AND g.country_code IS NOT NULL AND g.country_code != '' "
-        "GROUP BY g.country_code ORDER BY n DESC, code LIMIT ?", args + (TOP_N,))
+        "GROUP BY g.country_code ORDER BY n DESC, code LIMIT ?", (*args, TOP_N))
     mix = store.query(
-        "SELECT COALESCE(NULLIF(r.ua_class, ''), 'unknown') AS c, COUNT(*) AS n "
+        "SELECT COALESCE(NULLIF(r.ua_class, ''), 'unknown') AS c, COUNT(*) AS n "  # nosec B608 - fixed names, values are bound
         "FROM requests r " + where + " GROUP BY c ORDER BY n DESC, c", args)
 
     return {
@@ -250,7 +251,7 @@ def summary(store: Any, since: float, until: float) -> Dict[str, Any]:
 
 # -- request feed -------------------------------------------------------------
 def requests(store: Any, after_id: int, limit: int, filters: Mapping[str, str],
-             before_id: int = 0) -> List[Dict[str, Any]]:
+             before_id: int = 0) -> list[dict[str, Any]]:
     """Requests with id > after_id (and < before_id when given), newest first,
     at most 200, matching the validated filters."""
     filters = validate_filters(filters)
@@ -259,7 +260,7 @@ def requests(store: Any, after_id: int, limit: int, filters: Mapping[str, str],
         raise ValueError("bad id")
     limit = max(1, min(limit, MAX_ROWS))
     clauses = ["r.operator = 0", "r.id > ?"]
-    args: List[Any] = [after_id]
+    args: list[Any] = [after_id]
     if before_id:
         clauses.append("r.id < ?")
         args.append(before_id)
@@ -279,23 +280,23 @@ def requests(store: Any, after_id: int, limit: int, filters: Mapping[str, str],
         clauses.append(_BANDS_SQL[filters["band"]])
     args.append(limit)
     rows = store.query(
-        "SELECT " + _ROW_COLUMNS + " FROM requests r " + _GEO + " " + _INTEL
+        "SELECT " + _ROW_COLUMNS + " FROM requests r " + _GEO + " " + _INTEL  # nosec B608 - fixed names, values are bound
         + " WHERE " + " AND ".join(clauses) + " ORDER BY r.id DESC LIMIT ?", tuple(args))
     return [_shape(dict(r)) for r in rows]
 
 
 # -- map ----------------------------------------------------------------------
-def map_points(store: Any, since: float) -> List[Dict[str, Any]]:
+def map_points(store: Any, since: float) -> list[dict[str, Any]]:
     """Location buckets (1 degree) since ``since``, busiest first. Each point:
     lat, lon, count, worst_score (None when no AbuseIPDB result), band,
     country (code of its busiest country) and label (place name)."""
     rows = store.query(
-        "SELECT CAST(ROUND(g.lat) AS INTEGER) AS blat, CAST(ROUND(g.lon) AS INTEGER) AS blon, "
+        "SELECT CAST(ROUND(g.lat) AS INTEGER) AS blat, CAST(ROUND(g.lon) AS INTEGER) AS blon, "  # nosec B608 - fixed names, values are bound
         "g.country_code AS cc, g.country_name AS cn, g.city AS city, COUNT(*) AS n, "
         "MAX(i.score) AS worst FROM requests r " + _GEO + " " + _INTEL
         + " WHERE r.ts >= ? AND r.operator = 0 AND g.lat IS NOT NULL AND g.lon IS NOT NULL "
         "GROUP BY blat, blon, cc, cn, city", (float(since),))
-    buckets: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    buckets: dict[tuple[int, int], dict[str, Any]] = {}
     for r in rows:
         key = (_int(r["blat"]), _int(r["blon"]))
         n = _int(r["n"])
@@ -323,22 +324,22 @@ def map_points(store: Any, since: float) -> List[Dict[str, Any]]:
 def location_unknown(store: Any, since: float) -> int:
     """Requests since ``since`` whose source has no stored location."""
     return _int(store.query(
-        "SELECT COUNT(*) AS n FROM requests r " + _GEO
+        "SELECT COUNT(*) AS n FROM requests r " + _GEO  # nosec B608 - fixed names, values are bound
         + " WHERE r.ts >= ? AND r.operator = 0 AND (g.lat IS NULL OR g.lon IS NULL)",
         (float(since),))[0]["n"])
 
 
 # -- IP profile ---------------------------------------------------------------
-def _top(store: Any, col: str, where: str, args: Sequence[Any]) -> List[Tuple[str, int]]:
+def _top(store: Any, col: str, where: str, args: Sequence[Any]) -> list[tuple[str, int]]:
     # col is one of the constant column names below, never input
     rows = store.query(
-        "SELECT " + col + " AS k, COUNT(*) AS n FROM requests r " + where + " AND " + col
+        "SELECT " + col + " AS k, COUNT(*) AS n FROM requests r " + where + " AND " + col  # nosec B608 - fixed names, values are bound
         + " IS NOT NULL AND " + col + " != '' GROUP BY k ORDER BY n DESC, k LIMIT ?",
-        tuple(args) + (TOP_N,))
+        (*tuple(args), TOP_N))
     return [(_text(r["k"]), _int(r["n"])) for r in rows]
 
 
-def ip_profile(store: Any, ip: str) -> Dict[str, Any]:
+def ip_profile(store: Any, ip: str) -> dict[str, Any]:
     """Everything known about one source address (operator rows excluded).
     Raises ValueError when ``ip`` is not an address."""
     ip = normalize_ip(ip)
@@ -354,7 +355,7 @@ def ip_profile(store: Any, ip: str) -> Dict[str, Any]:
         "SELECT score, total_reports, distinct_users, last_reported, isp, usage_type, domain, "
         "country_code, is_tor, is_whitelisted, checked_at FROM ip_intel WHERE ip = ?", (ip,))
     totals = store.query(
-        "SELECT COUNT(*) AS n, MIN(r.ts) AS first_seen, MAX(r.ts) AS last_seen, "
+        "SELECT COUNT(*) AS n, MIN(r.ts) AS first_seen, MAX(r.ts) AS last_seen, "  # nosec B608 - fixed names, values are bound
         "SUM(CASE WHEN " + _CANARY + " THEN 1 ELSE 0 END) AS canary_replays, "
         "SUM(CASE WHEN " + _LOGIN + " THEN 1 ELSE 0 END) AS login_attempts "
         "FROM requests r " + where, args)[0]
@@ -369,8 +370,8 @@ def ip_profile(store: Any, ip: str) -> Dict[str, Any]:
             series[b] += _int(vals.get("n"))
 
     recent = store.query(
-        "SELECT " + _ROW_COLUMNS + " FROM requests r " + _GEO + " " + _INTEL + " " + where
-        + " ORDER BY r.id DESC LIMIT ?", args + (MAX_ROWS,))
+        "SELECT " + _ROW_COLUMNS + " FROM requests r " + _GEO + " " + _INTEL + " " + where  # nosec B608 - fixed names, values are bound
+        + " ORDER BY r.id DESC LIMIT ?", (*args, MAX_ROWS))
     intel = dict(intel_rows[0]) if intel_rows else None
     addr = ipaddress.ip_address(ip)
     return {

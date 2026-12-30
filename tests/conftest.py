@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -20,8 +21,8 @@ def file_validator():
     import jsonschema
     from referencing import Registry, Resource
 
-    rec = json.load(open(os.path.join(ROOT, "schemas", "cygne-access-1.json"), encoding="utf-8"))
-    f = json.load(open(os.path.join(ROOT, "schemas", "cygne-access-1-file.json"), encoding="utf-8"))
+    rec = json.loads(pathlib.Path(os.path.join(ROOT, "schemas", "cygne-access-1.json")).read_text(encoding="utf-8"))
+    f = json.loads(pathlib.Path(os.path.join(ROOT, "schemas", "cygne-access-1-file.json")).read_text(encoding="utf-8"))
     reg = Registry().with_resource(rec["$id"], Resource.from_contents(rec))
     return jsonschema.Draft202012Validator(f, registry=reg)
 
@@ -30,7 +31,7 @@ def file_validator():
 def record_validator():
     import jsonschema
 
-    rec = json.load(open(os.path.join(ROOT, "schemas", "cygne-access-1.json"), encoding="utf-8"))
+    rec = json.loads(pathlib.Path(os.path.join(ROOT, "schemas", "cygne-access-1.json")).read_text(encoding="utf-8"))
     return jsonschema.Draft202012Validator(rec)
 
 

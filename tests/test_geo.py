@@ -64,7 +64,7 @@ def test_reader_ipv4_only_tree(tmp_path):
 def test_reader_record_sizes_24_28_32(tmp_path, size):
     rec = {"s": "x" * 40, "n": 70000, "big": 2 ** 40, "neg": -5, "ok": True, "no": False,
            "l": [1, 2, "x" * 300], "d": 1.5, "zero": 0}
-    r = mmdb.Reader(write(tmp_path, "r.mmdb", CITY_NETS + [("198.51.100.0/24", rec)],
+    r = mmdb.Reader(write(tmp_path, "r.mmdb", [*CITY_NETS, ("198.51.100.0/24", rec)],
                           record_size=size))
     assert r.record_size == size
     got = r.get("198.51.100.1")
@@ -114,7 +114,7 @@ def test_geo_skips_private_and_caches(tmp_path):
     g.lookup("::ffff:8.8.8.8")
     assert calls == ["8.8.8.8"]
     for i in range(geo.CACHE_SIZE + 10):
-        g.lookup("9.%d.%d.%d" % (i >> 16 & 255, i >> 8 & 255, i & 255))
+        g.lookup(f"9.{i >> 16 & 255}.{i >> 8 & 255}.{i & 255}")
     assert len(g._cache) == geo.CACHE_SIZE
     g.close()
 

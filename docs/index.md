@@ -32,7 +32,7 @@ detection pipeline picks up a new application under realistic hostile traffic.
 ## Where to go next
 
 | I want to | Page |
-|---|---|
+| --- | --- |
 | Get it running | [Quick start](quick-start.md) |
 | Understand every deploy step and flag | [Deploy](deploy.md), [Configuration](configuration.md) |
 | Use the console | [Operator console](console.md) |

@@ -23,7 +23,8 @@ from __future__ import annotations
 import html
 import math
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Iterable
+from typing import Any
 
 from .regions import COORDS
 
@@ -32,7 +33,7 @@ from .regions import COORDS
 # east. "#" is land.
 LAND_TOP = 83.75
 LAND_STEP = 2.5
-LAND_ROWS: Tuple[str, ...] = (
+LAND_ROWS: tuple[str, ...] = (
     "........................................................#####...................................................................................",
     "..................................##############################.............................................###................................",
     ".................................################################...........#######...........................###...............................",
@@ -95,7 +96,7 @@ VIEWBOX = "0 20 1440 580"
 SCALE = 4.0
 MAX_POINTS = 400
 MAX_ARCS = 30
-COLOURS: Dict[str, str] = {
+COLOURS: dict[str, str] = {
     "high": "#dc2626",
     "medium": "#d97706",
     "low": "#059669",
@@ -122,11 +123,11 @@ def _esc(value: Any, limit: int = 160) -> str:
 
 
 def _num(v: float) -> str:
-    s = "%.1f" % v
-    return s[:-2] if s.endswith(".0") else s
+    s = f"{v:.1f}"
+    return s.removesuffix(".0")
 
 
-def _xy(lat: float, lon: float) -> Tuple[float, float]:
+def _xy(lat: float, lon: float) -> tuple[float, float]:
     lat = min(max(lat, -85.0), 85.0)
     lon = min(max(lon, -180.0), 180.0)
     return (lon + 180.0) * SCALE, (90.0 - lat) * SCALE
@@ -148,24 +149,24 @@ def land_path() -> str:
     """One path whose dashes (zero length, round caps) draw the land dots:
     each run of land cells in a row is one subpath."""
     step = LAND_STEP * SCALE
-    parts: List[str] = []
+    parts: list[str] = []
     for j, row in enumerate(LAND_ROWS):
         y = (90.0 - (LAND_TOP - LAND_STEP * j)) * SCALE
         for m in re.finditer(r"#+", row):
             x0 = (m.start() + 0.5) * step
             length = (m.end() - m.start() - 1) * step + 0.01
-            parts.append("M{} {}h{}".format(_num(x0), _num(y), _num2(length)))
+            parts.append(f"M{_num(x0)} {_num(y)}h{_num2(length)}")
     return "".join(parts)
 
 
 def _num2(v: float) -> str:
-    return ("%.2f" % v).rstrip("0").rstrip(".")
+    return (f"{v:.2f}").rstrip("0").rstrip(".")
 
 
 _LAND_D = land_path()
 
 
-def _points(points: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _points(points: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for p in points:
         try:
@@ -183,7 +184,7 @@ def _points(points: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out[:MAX_POINTS]
 
 
-def _title(p: Dict[str, Any]) -> str:
+def _title(p: dict[str, Any]) -> str:
     n = p["count"]
     score = p["worst_score"]
     worst = ("worst score " + str(int(score))) if isinstance(score, (int, float)) \
@@ -192,21 +193,21 @@ def _title(p: Dict[str, Any]) -> str:
                                          worst)
 
 
-def render(points: Iterable[Dict[str, Any]], honeypot_region: str) -> str:
+def render(points: Iterable[dict[str, Any]], honeypot_region: str) -> str:
     """SVG text of the map: land dots, arcs from the top 30 locations into the
     honeypot, one linked circle per location (size by count, colour by worst
     AbuseIPDB score band) and the honeypot marker at its region."""
     pts = _points(points)
-    hp: Optional[Tuple[float, float]] = None
+    hp: tuple[float, float] | None = None
     region = honeypot_region if isinstance(honeypot_region, str) else ""
     if region in COORDS:
         hp = _xy(*COORDS[region])
 
-    out = ['<svg class="worldmap" viewBox="{}" preserveAspectRatio="xMidYMid meet" '
+    out = [(f'<svg class="worldmap" viewBox="{VIEWBOX}" preserveAspectRatio="xMidYMid meet" '
            'xmlns="http://www.w3.org/2000/svg" role="img" '
-           'aria-label="Request sources by location">'.format(VIEWBOX),
-           '<path class="land" d="{}" fill="none" stroke="{}" stroke-width="6.4" '
-           'stroke-linecap="round" stroke-dasharray="0 10"/>'.format(_LAND_D, LAND_COLOUR)]
+           'aria-label="Request sources by location">'),
+           (f'<path class="land" d="{_LAND_D}" fill="none" stroke="{LAND_COLOUR}" stroke-width="6.4" '
+           'stroke-linecap="round" stroke-dasharray="0 10"/>')]
 
     if hp is not None and pts:
         out.append('<g class="arcs" fill="none" stroke-width="1.4" stroke-opacity="0.5">')
@@ -231,11 +232,9 @@ def render(points: Iterable[Dict[str, Any]], honeypot_region: str) -> str:
             and re.match(r"\A[A-Z]{2}\Z", p["country"]) else ""
         href = "/console/feed?country=" + cc if cc else "/console/feed"
         out.append(
-            '<a class="pt" href="{}"><title>{}</title>'
-            '<circle class="halo" cx="{}" cy="{}" r="{}" fill="{}" fill-opacity="0.22"/>'
-            '<circle class="core" cx="{}" cy="{}" r="3.6" fill="{}"/></a>'.format(
-                html.escape(href, quote=True), html.escape(_title(p), quote=True),
-                _num(x), _num(y), _num(r), colour, _num(x), _num(y), colour))
+            f'<a class="pt" href="{html.escape(href, quote=True)}"><title>{html.escape(_title(p), quote=True)}</title>'
+            f'<circle class="halo" cx="{_num(x)}" cy="{_num(y)}" r="{_num(r)}" fill="{colour}" fill-opacity="0.22"/>'
+            f'<circle class="core" cx="{_num(x)}" cy="{_num(y)}" r="3.6" fill="{colour}"/></a>')
 
     if hp is not None:
         hx, hy = hp

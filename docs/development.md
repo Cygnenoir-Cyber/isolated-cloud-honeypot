@@ -42,7 +42,7 @@ mkdocs serve
 
 ## Layout
 
-```
+```text
 honeypot/      the app
 cloudformation/honeypot.yaml   the whole stack
 deploy/        installer and systemd unit run on the instance

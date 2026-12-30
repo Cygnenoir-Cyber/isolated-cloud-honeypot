@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import pathlib
 import time
 
 import pytest
@@ -25,12 +26,12 @@ PW = "Tr0ub4dor-9x"
 # -- self-test ------------------------------------------------------------------
 
 def test_installer_closes_every_port_but_the_two():
-    text = open(os.path.join(ROOT, "deploy", "install.sh"), encoding="utf-8").read()
+    text = pathlib.Path(os.path.join(ROOT, "deploy", "install.sh")).read_text(encoding="utf-8")
     assert "sshd.service" in text and "sshd.socket" in text and "LLMNR=no" in text
 
 
 def test_ports_are_looked_at_again():
-    text = open(os.path.join(ROOT, "honeypot", "server.py"), encoding="utf-8").read()
+    text = pathlib.Path(os.path.join(ROOT, "honeypot", "server.py")).read_text(encoding="utf-8")
     assert 'add_job("ports", selfcheck.HOUR_S, self.selfcheck.ports)' in text
 
 
@@ -42,11 +43,11 @@ def test_selftest_reads_the_last_hour_of_a_busy_day(st, monkeypatch, hour):  # n
     for i in range(int(now - day) // 300):
         t = time.strftime("%Y%m%dT%H%M%S", time.gmtime(day + i * 300))
         d = time.strftime("%Y/%m/%d", time.gmtime(day))
-        keys += ["captures/i-test/%s/%s_%sZ_%08x.m1.jsonl.gz" % (d, k, t, i) for k in ("connections", "requests")]
+        keys += [f"captures/i-test/{d}/{k}_{t}Z_{i:08x}.m1.jsonl.gz" for k in ("connections", "requests")]
     for i in range(int(now - day) // 60):
         t = time.strftime("%Y%m%dT%H%M", time.gmtime(day + i * 60))
-        keys.append("cygne-app-logs/AWSLogs/000000000000/CloudTrail/eu-north-1/%s/000000000000_CloudTrail_eu-north-1_%sZ_%s"
-                    ".json.gz" % (d, t, "a" * 16))
+        keys.append("cygne-app-logs/AWSLogs/000000000000/CloudTrail/eu-north-1/{}/000000000000_CloudTrail_eu-north-1_{}Z_{}"
+                    ".json.gz".format(d, t, "a" * 16))
     keys.sort()
 
     def listing(Bucket, Prefix, StartAfter="", ContinuationToken="", MaxKeys=1000):
@@ -69,9 +70,12 @@ def test_forged_packets_do_not_fail_the_egress_check(st):  # noqa: F811
     at = now - 7200
     t = time.gmtime(at + 600)
     reply = flow_line("ACCEPT", at).replace(" 40000 443 ", " 80 443 ")
-    st.s3.bucket.put("AWSLogs/000000000000/vpcflowlogs/eu-north-1/%s/000000000000_vpcflowlogs_eu-north-1_fl-1_%sZ_a.log.gz"
-                     % (time.strftime("%Y/%m/%d", t), time.strftime("%Y%m%dT%H%M", t)),
-                     gzip.compress((reply + "\n" + flow_line("REJECT", at)).encode()))
+    st.s3.bucket.put(
+        "AWSLogs/000000000000/vpcflowlogs/eu-north-1/{}/000000000000_vpcflowlogs_eu-north-1_fl-1_{}Z_a.log.gz".format(
+            time.strftime("%Y/%m/%d", t), time.strftime("%Y%m%dT%H%M", t)
+        ),
+        gzip.compress((reply + "\n" + flow_line("REJECT", at)).encode()),
+    )
     bad, state = [], {}
     st.check_flow_logs(state, at, now, bad)
     assert bad == [] and state["egress_seen"] == at
@@ -157,11 +161,11 @@ def test_a_mistyped_operator_sign_in_is_held(app, operator_secret):  # noqa: F81
 def test_status_names_the_operator_addresses(app, monkeypatch):  # noqa: F811
     monkeypatch.setattr(app.store, "operator_ips", lambda: {"8.8.4.4"})
     app.selfcheck.write_status()
-    assert json.loads(app.bucket.get("status/%s.json" % app.cfg.instance_id)[0])["operators"] == ["8.8.4.4"]
+    assert json.loads(app.bucket.get(f"status/{app.cfg.instance_id}.json")[0])["operators"] == ["8.8.4.4"]
 
 
 def test_over_the_quota_everything_is_still_counted(rp):  # noqa: F811
-    rp.put([row(ts=NOW - 60 + i / 1000, path="/x", query="f=../../etc/passwd&i=%d" % i) for i in range(500)]
+    rp.put([row(ts=NOW - 60 + i / 1000, path="/x", query=f"f=../../etc/passwd&i={i}") for i in range(500)]
            + [row(path="/x", query="f=../../etc/passwd", src_ip="9.9.9.9"), row(path="/", src_ip="1.0.0.1")])
     rp.handler({}, None)
     rp.clock[0] = NOW + 7200
@@ -176,7 +180,7 @@ def test_over_the_quota_everything_is_still_counted(rp):  # noqa: F811
 
 
 def test_many_sources_are_spread_over_several_reports(rp):  # noqa: F811
-    rp.put([row(path="/", src_ip="9.9.%d.%d" % (i // 250, i % 250 + 1)) for i in range(450)])
+    rp.put([row(path="/", src_ip=f"9.9.{i // 250}.{i % 250 + 1}") for i in range(450)])
     rp.handler({}, None)
     rp.clock[0] = NOW + 7200
     for _ in range(3):
@@ -204,8 +208,8 @@ def test_generic_names_do_not_rewrite_evidence():
 @pytest.mark.parametrize("form", ["203.0.29005", "203.29005", "0313.0.113.0115", "0xcb.0.0161.77", "203.0.113.077"])
 def test_every_way_to_write_the_address(form):
     f = IdentityFilter(VALUES, SENSOR)
-    assert f.leaks("http://%s/x" % form)
-    out = f.text("http://%s/x" % form)
+    assert f.leaks(f"http://{form}/x")
+    out = f.text(f"http://{form}/x")
     assert form not in out and not f.leaks(out)
 
 
@@ -247,7 +251,13 @@ def test_an_attack_in_a_password_field_is_still_seen(payload, rule):
     for kw in ({"headers": [["Authorization", payload]]}, {"headers": [["X-Auth-Token", payload]]},
                {"body": ("password=" + quote_plus(PW + payload)).encode()}, {"query": "key=" + quote_plus(payload)}):
         m = M.request(**kw)
-        r = {"method": "GET", "path": "/", "query": m.query, "headers_json": json.dumps(m.headers), "body_sample": m.body}
+        r = {
+            "method": "GET",
+            "path": "/",
+            "query": m.query,
+            "headers_json": json.dumps(m.headers),
+            "body_sample": m.body,
+        }
         assert rule in [x["id"] for x in RULES.match(r)], (kw, m.query, m.headers, m.body)
         assert PW not in m.body.decode()
 
@@ -255,7 +265,10 @@ def test_an_attack_in_a_password_field_is_still_seen(payload, rule):
 @pytest.mark.parametrize("pw", ["P@$$w0rd;1", "a`b", "it's-me-1", "x${y}z", "a|b&c", "50%$(x"])
 def test_passwords_with_symbols_are_still_masked(pw):
     from urllib.parse import quote_plus
-    assert M.request(body=("password=" + quote_plus(pw)).encode()).body.decode().startswith("password=masked:%d:" % len(pw))
+
+    assert (
+        M.request(body=("password=" + quote_plus(pw)).encode()).body.decode().startswith(f"password=masked:{len(pw)}:")
+    )
 
 
 # -- the site ---------------------------------------------------------------------------
@@ -301,7 +314,9 @@ def test_restore_follows_a_file_the_cleaner_replaced(tmp_path, monkeypatch):
     now = time.time()
     b = LocalBucket(str(tmp_path / "b"))
     t = time.gmtime(now - 60)
-    old = "captures/i-1/%s/requests_%sZ_%08x.jsonl.gz" % (time.strftime("%Y/%m/%d", t), time.strftime("%Y%m%dT%H%M%S", t), 1)
+    old = "captures/i-1/{}/requests_{}Z_{:08x}.jsonl.gz".format(
+        time.strftime("%Y/%m/%d", t), time.strftime("%Y%m%dT%H%M%S", t), 1
+    )
     data = gzip.compress(("\n".join(export_lines([row(ts=now - 60)], "requests")) + "\n").encode())
     b.put(restore.masked_key(old), data)
     monkeypatch.setattr(restore, "_candidates", lambda *a: [("x", "requests", old)])

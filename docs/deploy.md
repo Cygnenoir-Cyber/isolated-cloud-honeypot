@@ -60,7 +60,7 @@ validates each file and copies it to the central bucket with
 There is no shell access by design. Every change replaces the instance.
 
 | Task | Command |
-|---|---|
+| --- | --- |
 | Ship new app code | `python scripts/update.py --stack honeypot --region eu-north-1` |
 | Rotate the operator password | `python scripts/deploy.py --stack honeypot --region eu-north-1 --rotate-password` |
 | Fresh instance, nothing changed | `python scripts/deploy.py --stack honeypot --region eu-north-1 --replace` |

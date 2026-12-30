@@ -67,7 +67,7 @@ def _env(name):
 def _get(key):
     try:
         return _s3().get_object(Bucket=_env("BUCKET"), Key=key)
-    except Exception as exc:  # noqa: BLE001 - a missing key is 404, or 403 without s3:ListBucket on it
+    except Exception as exc:
         code = str(((getattr(exc, "response", None) or {}).get("Error") or {}).get("Code", ""))
         if code in ("NoSuchKey", "404", "NotFound", "AccessDenied", "403"):
             return None
@@ -127,7 +127,7 @@ def send(host, probe, marker, password):
     """One request on a new connection. Returns the HTTP status, 0 on failure."""
     _, tls, method, path, kind, _ = probe
     body = b""
-    lines = ["%s %s HTTP/1.1" % (method, path), "Host: " + host, "User-Agent: " + secrets.choice(AGENTS),
+    lines = [f"{method} {path} HTTP/1.1", "Host: " + host, "User-Agent: " + secrets.choice(AGENTS),
              "Accept: */*", MARKER_HEADER + ": " + marker]
     if kind == "form":
         body = urllib.parse.urlencode({"log": "admin", "pwd": password, "wp-submit": "Log In"}).encode()
@@ -135,7 +135,7 @@ def send(host, probe, marker, password):
     elif kind == "json":
         body = json.dumps({"username": "admin", "password": password}).encode()
         lines.append("Content-Type: application/json")
-    lines += ["Content-Length: %d" % len(body), "Connection: close"] if body else ["Connection: close"]
+    lines += [f"Content-Length: {len(body)}", "Connection: close"] if body else ["Connection: close"]
     try:
         sock = socket.create_connection((host, 443 if tls else 80), timeout=10)
         try:
@@ -167,7 +167,7 @@ def check_records(state, bad):
     files = []
     for kind in ("requests", "connections"):
         for day in days:
-            start = "captures/%s/%s%s_" % (_env("INSTANCE_ID"), day, kind)
+            start = "captures/{}/{}{}_".format(_env("INSTANCE_ID"), day, kind)
             files += [(kind, k) for k in _list(start, start + stamp)]
     rows = {}
     for kind, key in files:
@@ -181,9 +181,9 @@ def check_records(state, bad):
                     for p in state["probes"]:
                         if p["marker"].encode() in line:
                             rows[p["name"]] = row
-    logs = "cygne-app-logs/AWSLogs/%s/CloudTrail/%s/" % (_env("ACCOUNT_ID"), _env("REGION"))
+    logs = "cygne-app-logs/AWSLogs/{}/CloudTrail/{}/".format(_env("ACCOUNT_ID"), _env("REGION"))
     for day in days:
-        start = "%s%s%s_CloudTrail_%s_" % (logs, day, _env("ACCOUNT_ID"), _env("REGION"))
+        start = "{}{}{}_CloudTrail_{}_".format(logs, day, _env("ACCOUNT_ID"), _env("REGION"))
         for key in _list(start, start + stamp[:13]):
             if any(n in _read(key) for n in needles):
                 bad.append("password_in_access_logs")
@@ -199,7 +199,7 @@ def check_records(state, bad):
 
 def check_status(state, now, bad):
     """What the sensor says about itself, and its clock against S3."""
-    status, written = _get_json("status/%s.json" % _env("INSTANCE_ID"))
+    status, written = _get_json("status/{}.json".format(_env("INSTANCE_ID")))
     if not status or written is None or now - written > STATUS_MAX_AGE_S:
         bad.append("status_missing")
         return
@@ -219,7 +219,7 @@ def check_flow_logs(state, at, now, bad):
     """The outbound attempt must be in the flow logs, refused."""
     if state.get("egress_seen") == at or now - at < FLOW_WAIT_S:
         return
-    base = "AWSLogs/%s/vpcflowlogs/%s/" % (_env("ACCOUNT_ID"), _env("REGION"))
+    base = "AWSLogs/{}/vpcflowlogs/{}/".format(_env("ACCOUNT_ID"), _env("REGION"))
     lo, hi = _utc(at - 900).strftime("%Y%m%dT%H%M"), _utc(at + 2700).strftime("%Y%m%dT%H%M")
     for day in sorted({_utc(at - 900).strftime("%Y/%m/%d/"), _utc(at + 2700).strftime("%Y/%m/%d/")}):
         for key in _list(base + day):
@@ -256,7 +256,7 @@ def handler(event, context):
     else:
         if not same:  # a new instance: its probes start over
             state = {}
-        result = {"state": "starting", "at": round(now, 1), "failed": [], "failures": 0, "last_pass": None}
+        result = {"state": "starting", "at": round(now, 1), "failed": [], "failures": 0, "last_pass": None}  # nosec B105 - not a password
 
     # Send this hour's probes with the markers announced by the last run.
     probes = []
