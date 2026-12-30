@@ -13,15 +13,22 @@ import datetime as dt
 import gzip
 import json
 import re
+import secrets
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from .masking import Masker
 
 # Default caps: the App passes min(config, these).
 MAX_AGE_S = 7 * 86400
 MAX_ROWS = 100000
 
+# ".m1" marks a file written after masking existed. Any other file may hold
+# clear passwords: it is masked as it is read, and scripts/clean_captures.py
+# replaces it in the bucket.
 KEY_RE = re.compile(
-    r"^captures/[^/]+/(\d{4})/(\d{2})/(\d{2})/(requests|connections)_(\d{8}T\d{6}Z)_[0-9a-f]+\.jsonl\.gz$")
+    r"^captures/[^/]+/(\d{4})/(\d{2})/(\d{2})/(requests|connections)_(\d{8}T\d{6}Z)_[0-9a-f]+(\.m1)?\.jsonl\.gz$")
+MASKED_SUFFIX = ".m1.jsonl.gz"
 BYTES_FIELDS = ("body_sample", "first_bytes")
 DROP_FIELDS = ("id", "record_kind", "headers")
 REQUIRED = {"requests": ("listener", "src_ip"), "connections": ("listener", "src_ip", "kind")}
@@ -30,6 +37,11 @@ REQUIRED = {"requests": ("listener", "src_ip"), "connections": ("listener", "src
 LIST_KEYS = 1000
 LIST_CAP = 20 * LIST_KEYS
 LIST_ROUNDS = 50
+
+
+def masked_key(key: str) -> str:
+    """The name of a capture file once it is masked."""
+    return key if key.endswith(MASKED_SUFFIX) else key[:-len(".jsonl.gz")] + MASKED_SUFFIX
 
 
 def _warn(msg: str) -> None:
@@ -87,10 +99,14 @@ def _candidates(bucket: Any, store: Any, max_age_s: float, now: float) -> List[T
     out = []
     for prefix in prefixes:
         # Keys are captures/<iid>/YYYY/MM/DD/<file>; this skips every older day.
-        for key in _instance_keys(bucket, prefix, f"{prefix}{day0:%Y/%m/%d}"):
+        keys = _instance_keys(bucket, prefix, f"{prefix}{day0:%Y/%m/%d}")
+        present = set(keys)
+        for key in keys:
             m = KEY_RE.match(key)
             if not m:
                 continue
+            if not m.group(6) and masked_key(key) in present:
+                continue  # clean_captures.py was stopped between copy and delete
             try:
                 day = dt.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
                                   tzinfo=dt.timezone.utc)
@@ -108,13 +124,13 @@ def _candidates(bucket: Any, store: Any, max_age_s: float, now: float) -> List[T
 def _read(bucket: Any, key: str) -> List[Dict[str, Any]]:
     got = bucket.get(key)
     if not got:
-        return []
+        raise FileNotFoundError("no longer in the bucket")
     try:
         text = gzip.decompress(got[0]).decode("utf-8")
     except (OSError, EOFError, ValueError):
         return []
     rows = []
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines: rows may hold U+0085 or U+2028
         if not line.strip():
             continue
         try:
@@ -133,7 +149,8 @@ def _usable(rec: Dict[str, Any], kind: str, cutoff: float) -> bool:
     return all(rec.get(f) is not None for f in REQUIRED[kind])
 
 
-def restore_history(store: Any, bucket: Any, max_age_s: float, max_rows: int, now: float) -> int:
+def restore_history(store: Any, bucket: Any, max_age_s: float, max_rows: int, now: float,
+                    masker: Optional[Masker] = None) -> int:
     """Import recent exported rows, newest first, at most max_rows per table;
     return how many. Safe to call again: restored files are skipped, and a
     file whose import fails is not marked, so it is tried again next time."""
@@ -144,6 +161,7 @@ def restore_history(store: Any, bucket: Any, max_age_s: float, max_rows: int, no
     except Exception as exc:  # noqa: BLE001 - a listing failure must not stop the honeypot
         _warn(f"listing failed: {exc!r}")
         return 0
+    masker = masker or Masker(secrets.token_bytes(32))
     cutoff = now - max_age_s
     left = {"requests": max_rows, "connections": max_rows}
     imported = 0
@@ -154,7 +172,18 @@ def restore_history(store: Any, bucket: Any, max_age_s: float, max_rows: int, no
             continue
         try:
             # Only this one file's rows are in memory at a time.
-            rows = [_row_from_export(r) for r in _read(bucket, key) if _usable(r, kind, cutoff)]
+            try:
+                recs = _read(bucket, key)
+            except FileNotFoundError:
+                if key.endswith(MASKED_SUFFIX):
+                    raise
+                key = masked_key(key)  # clean_captures.py replaced it since the listing
+                if store.get_meta("restored:" + key) is not None:
+                    continue
+                recs = _read(bucket, key)
+            rows = [_row_from_export(r) for r in recs if _usable(r, kind, cutoff)]
+            if kind == "requests" and not key.endswith(MASKED_SUFFIX):
+                rows = [masker.row(r) for r in rows]
             rows.sort(key=lambda r: float(r["ts"]))
             rows = rows[-left[kind]:]  # the newest when the cap cuts a file
             n = store.import_file(key, rows if kind == "requests" else [],

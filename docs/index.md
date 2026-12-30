@@ -1,6 +1,6 @@
 # Isolated Cloud Honeypot
 
-A small, self-contained web honeypot for AWS. One free-tier EC2 instance, in
+A small, self-contained web honeypot for AWS. One small EC2 instance, in
 its own VPC, on a raw public IPv4 address, serves a fictional product site
 and a decoy API, records every request in SQLite with client fingerprints, and
 writes one `cygne.access/1` access log record per request to S3. The instance
@@ -14,7 +14,7 @@ detection pipeline picks up a new application under realistic hostile traffic.
 ## What you get
 
 * A believable decoy site (landing, pricing, docs, status, login) and a decoy
-  API with canary secrets that are tagged when replayed.
+  API with made-up secrets that are tagged when replayed.
 * An operator console behind a hard login: overview, world map, request feed,
   IP profiles, canary replays, login attempts and settings.
 * Offline location and network lookups (DB-IP Lite) and optional AbuseIPDB
@@ -41,6 +41,7 @@ detection pipeline picks up a new application under realistic hostile traffic.
 | Judge the risk | [Security model](security.md) |
 | Move to a newer version | [Updating](updating.md) |
 | Know what it costs | [Costs](costs.md) |
+| See how records are checked and what reporting will share | [Checks and reporting](reporting.md) |
 | Change the code | [Development](development.md) |
 
 !!! note

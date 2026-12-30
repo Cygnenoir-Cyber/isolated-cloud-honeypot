@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import datetime
+import gzip
 import importlib.util
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -31,6 +33,7 @@ NOW = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
 
 
 class FakeCli:
+    lose = ()  # uploads that never arrive
     """Plays the AWS CLI. State: does the stack exist, which keys are in the bucket."""
 
     def __init__(self, stack_exists=False, credential_key="", release_uploaded=False,
@@ -42,6 +45,8 @@ class FakeCli:
         self.stack_exists = stack_exists
         self.credential_key = credential_key
         self.release_uploaded = release_uploaded
+        self.params = {}
+        self.objects = {}  # captures/ keys -> bytes
 
     def __call__(self, argv, mode):
         assert mode in ("capture", "stdout", "terminal"), mode
@@ -67,6 +72,33 @@ class FakeCli:
                 return 0, "honeypot-logs-123456789012-eu-north-1\n", ""
             if "CredentialKey" in query:
                 return 0, (self.credential_key or "None") + "\n", ""
+            for name, value in self.params.items():
+                if f"ParameterKey=='{name}'" in query:
+                    return 0, value + "\n", ""
+            return 0, "", ""
+        if cmd == ("s3api", "list-objects-v2"):
+            return 0, ("\t".join(sorted(self.objects)) or "None") + "\n", ""
+        if cmd == ("s3api", "delete-objects"):
+            path = args[args.index("--delete") + 1]
+            assert path.startswith("file://")
+            for o in json.load(open(path[7:]))["Objects"]:
+                del self.objects[o["Key"]]
+            return 0, "None\n", ""
+        if cmd == ("s3", "cp"):
+            src, dst = args[2], args[3]
+            if src.startswith("s3://"):
+                for key, body in self.objects.items():
+                    if not key.endswith(".m1.jsonl.gz"):
+                        p = os.path.join(dst, *key.split("/")[1:])
+                        os.makedirs(os.path.dirname(p), exist_ok=True)
+                        open(p, "wb").write(body)
+            else:
+                for d, _, names in os.walk(src):
+                    for n in names:
+                        p = os.path.join(d, n)
+                        key = "captures/" + os.path.relpath(p, src).replace(os.sep, "/")
+                        if key not in self.lose:
+                            self.objects[key] = open(p, "rb").read()
             return 0, "", ""
         if cmd == ("cloudformation", "deploy"):
             self.stack_exists = True
@@ -97,6 +129,7 @@ def overrides(call):
 
 CITY = "geo/dbip-city-lite-2026-01.mmdb"
 ASN = "geo/dbip-asn-lite-2026-01.mmdb"
+SELFTEST_KEY = "lambda/selftest-" + "ef" * 32 + ".zip"
 INTEL_KEY = "lambda/abuseipdb-intel-" + "cd" * 32 + ".zip"
 
 
@@ -124,7 +157,7 @@ def run_deploy(argv, cli, profile=None, made=None, geo=(CITY, ASN), lookups=None
             made.append((path, password_file))
 
     deploy_mod.deploy(args, aws, bundle_fn=bundle, credential_fn=credential, now=lambda: NOW,
-                      geo_fn=geo_fn, lambda_fn=lambda_fn)
+                      geo_fn=geo_fn, lambda_fn=lambda_fn, zip_fn=lambda name, out: (__file__, "ef" * 32))
     return args
 
 
@@ -152,14 +185,17 @@ def test_first_run_creates_then_deploys_with_release_and_credential(capsys):
     deploys = cli.named("cloudformation", "deploy")
     assert len(deploys) == 2
     first, second = overrides(deploys[0]), overrides(deploys[1])
-    assert first == {"S3PrefixListId": "pl-0abc123"}  # no instance yet
+    assert set(first) == {"S3PrefixListId", "VpcCidr", "SubnetCidr"}  # no instance yet
+    assert first["VpcCidr"].startswith("10.") and first["VpcCidr"].endswith(".0/24")
+    assert first["SubnetCidr"].split("/")[0] == first["VpcCidr"].split("/")[0]
+    assert "VpcCidr" not in second  # chosen once, kept for good
     assert second["ReleaseKey"] == "releases/" + "ab" * 32 + ".tar.gz"
     assert second["ReleaseSha256"] == "ab" * 32
     assert second["CredentialKey"].startswith("operator/credential-20260102T030405Z-")
     assert "ReplacementToken" not in second
     assert len(made) == 1
     keys = [c[c.index("--key") + 1] for c in cli.named("s3api", "put-object")]
-    assert keys == [second["ReleaseKey"], INTEL_KEY, second["CredentialKey"]]
+    assert keys == [second["ReleaseKey"], INTEL_KEY, SELFTEST_KEY, second["CredentialKey"]]
     # the temporary credential file is gone afterwards
     assert not os.path.exists(made[0][0])
     assert "--capabilities" in deploys[1] and "CAPABILITY_IAM" in deploys[1]
@@ -341,7 +377,8 @@ def test_geo_download_failure_keeps_current_setting(capsys):
 
     deploy_mod.deploy(args, aws, bundle_fn=lambda w: (__file__, "ab" * 32),
                       credential_fn=lambda p, f: open(p, "w").write("{}"), now=lambda: NOW,
-                      geo_fn=geo_fn, lambda_fn=lambda d: (__file__, "cd" * 32))
+                      geo_fn=geo_fn, lambda_fn=lambda d: (__file__, "cd" * 32),
+                      zip_fn=lambda n, d: (__file__, "ef" * 32))
     ov = overrides(cli.named("cloudformation", "deploy")[0])
     assert "GeoCityDbKey" not in ov and "GeoAsnDbKey" not in ov
     out = capsys.readouterr().out
@@ -368,3 +405,114 @@ def test_default_hooks_are_the_script_modules():
     params = inspect.signature(deploy_mod.deploy).parameters
     assert params["geo_fn"].default is sys.modules["geo_db"].ensure_geo_dbs
     assert params["lambda_fn"].default is sys.modules["build_lambda"].build_intel_zip
+
+
+# -- reporting, sensor id, self-test -------------------------------------------------
+
+def upgraded(**params):
+    cli = FakeCli(stack_exists=True, credential_key="operator/c.json", release_uploaded=False)
+    cli.params = params
+    return cli
+
+
+def test_reporting_is_off_by_default_and_uploads_nothing_for_it():
+    for cli in (FakeCli(), upgraded(Reporting="off")):
+        run_deploy(BASE, cli)
+        ov = overrides(cli.named("cloudformation", "deploy")[-1])
+        assert ov["Reporting"] == "off" and ov["ReportCodeKey"] == ""
+        assert not [c for c in cli.named("s3api", "put-object") if "lambda/report" in " ".join(c)]
+
+
+def test_dry_run_stays_on_across_updates_until_switched_off():
+    cli = upgraded()
+    run_deploy(BASE + ["--reporting", "dry-run"], cli)
+    ov = overrides(cli.named("cloudformation", "deploy")[0])
+    assert ov["Reporting"] == "dry-run" and ov["ReportCodeKey"].startswith("lambda/report-")
+    cli = upgraded(Reporting="dry-run")
+    run_deploy(BASE, cli)
+    assert overrides(cli.named("cloudformation", "deploy")[0])["Reporting"] == "dry-run"
+    cli = upgraded(Reporting="dry-run")
+    run_deploy(BASE + ["--reporting", "off"], cli)
+    assert overrides(cli.named("cloudformation", "deploy")[0])["Reporting"] == "off"
+
+
+def test_reporting_on_is_refused_before_any_call():
+    cli = FakeCli()
+    with pytest.raises(aws_mod.AwsError, match="not available yet"):
+        run_deploy(BASE + ["--reporting", "on"], cli)
+    assert cli.calls == []
+
+
+def test_sensor_id_is_made_once():
+    cli = upgraded()
+    run_deploy(BASE, cli)
+    sid = overrides(cli.named("cloudformation", "deploy")[0])["SensorId"]
+    assert re.match(r"^cn-[a-z0-9]{8}-s01$", sid)
+    cli = upgraded(SensorId=sid)
+    run_deploy(BASE, cli)
+    assert "SensorId" not in overrides(cli.named("cloudformation", "deploy")[0])
+
+
+def test_update_keeps_instance_type_and_network():
+    cli = upgraded()
+    run_deploy(BASE, cli)
+    ov = overrides(cli.named("cloudformation", "deploy")[0])
+    assert not {"InstanceType", "ImageId", "VpcCidr", "SubnetCidr", "SiteName"} & set(ov)
+
+
+# -- old capture files -----------------------------------------------------------------
+
+OLD = "captures/i-1/2026/01/02/requests_20260102T000000Z_aa.jsonl.gz"
+OLD_CONN = "captures/i-1/2026/01/02/connections_20260102T000000Z_aa.jsonl.gz"
+CLEAN = "captures/i-1/2026/01/02/requests_20260102T000500Z_bb.m1.jsonl.gz"
+PASSWORD = "hunter2-Tr0ub4dor"
+
+
+def with_old_files():
+    cli = upgraded()
+    rec = {"id": 1, "ts": 1.0, "listener": "http", "src_ip": "8.8.8.8", "method": "POST", "path": "/login",
+           "headers": [["Authorization", "Bearer " + PASSWORD]], "body_sample": "username=bob&password=" + PASSWORD,
+           "attempted_user": "bob@corp.example", "record_kind": "requests"}
+    odd = dict(rec, body_sample="line \x85 end \u2028")  # characters str.splitlines would cut at
+    lines = [json.dumps(r, ensure_ascii=False) for r in (rec, odd)] + ["{broken " + PASSWORD]
+    cli.objects = {OLD: gzip.compress("\n".join(lines).encode()), OLD_CONN: gzip.compress(b'{"ts":1}\n'),
+                   CLEAN: b"left alone", "captures/notes.txt": b"not ours"}
+    return cli
+
+
+def test_update_masks_old_capture_files(capsys):
+    cli = with_old_files()
+    run_deploy(BASE, cli)
+    assert set(cli.objects) == {OLD.replace(".jsonl", ".m1.jsonl"), OLD_CONN.replace(".jsonl", ".m1.jsonl"),
+                                CLEAN, "captures/notes.txt"}
+    text = gzip.decompress(cli.objects[OLD.replace(".jsonl", ".m1.jsonl")]).decode()
+    assert PASSWORD not in text and "bob@" not in text and "masked:%d:" % len(PASSWORD) in text
+    assert len(text.strip().split("\n")) == 2 and "8.8.8.8" in text
+    assert cli.objects[CLEAN] == b"left alone"
+    assert "1 unreadable lines dropped" in capsys.readouterr().out
+    # cleaned after the stack update, when the old instance is gone
+    names = [tuple(cli.strip(c)[:2]) for c in cli.calls]
+    assert names.index(("cloudformation", "deploy")) < names.index(("s3api", "delete-objects"))
+
+
+def test_old_captures_can_be_deleted_instead():
+    cli = with_old_files()
+    run_deploy(BASE + ["--old-captures", "delete"], cli)
+    assert set(cli.objects) == {CLEAN, "captures/notes.txt"}
+    assert cli.named("s3", "cp") == []
+
+
+def test_original_stays_when_the_copy_did_not_arrive():
+    cli = with_old_files()
+    cli.lose = (OLD.replace(".jsonl", ".m1.jsonl"),)
+    with pytest.raises(aws_mod.AwsError, match="run this again"):
+        run_deploy(BASE, cli)
+    assert OLD in cli.objects and OLD_CONN not in cli.objects
+
+
+def test_damaged_file_is_left_and_named(capsys):
+    cli = with_old_files()
+    cli.objects[OLD] = b"not gzip"
+    run_deploy(BASE, cli)
+    assert OLD in cli.objects
+    assert OLD in capsys.readouterr().out

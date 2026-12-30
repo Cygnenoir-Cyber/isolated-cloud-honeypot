@@ -73,11 +73,11 @@ def app(tmp_path, tls_files, operator_secret):
 
     cert, key = tls_files
     cfg = Config({
-        "site_name": "Acme Data Exchange", "target": "honeypot-test", "env": "test",
+        "target": "honeypot-test", "env": "test",
         "account_id": "000000000000", "region": "eu-north-1", "instance_id": "i-test",
         "bind": "127.0.0.1", "http_port": 0, "https_port": 0, "tls_cert": cert, "tls_key": key,
         "db_path": str(tmp_path / "captures.db"), "credential_path": "",
-        "canary_id": "c4n4ryC4n4ry", "log_destination": "regional", "regional_bucket": "regional",
+        "persona_seed": "c4n4ryC4n4ry", "log_destination": "regional", "regional_bucket": "regional",
         "sink": "local", "local_dir": str(tmp_path / "out"),
     })
     store = Store(cfg.db_path)
@@ -124,15 +124,16 @@ def raw(app, payload: bytes) -> bytes:
 
 def session(app, password):
     r, d = req(app, "GET", "/login")
-    pre = re.search(r"__Host-pre=([^;]+)", r.getheader("Set-Cookie")).group(1)
+    pre = r.getheader("Set-Cookie").split(";")[0]
     csrf = re.search(rb'name="csrf" value="([^"]+)"', d).group(1).decode()
     form = urlencode({"username": "op-tester", "password": password, "csrf": csrf})
     r, _ = req(app, "POST", "/login", form, {"Content-Type": "application/x-www-form-urlencoded",
-                                             "Cookie": "__Host-pre=" + pre})
+                                             "Cookie": pre})
     assert r.status == 303
-    sid = re.search(r"__Host-sid=([^;]+)", " ".join(v for k, v in r.getheaders()
-                                                    if k == "Set-Cookie")).group(1)
-    return {"Cookie": "__Host-sid=" + sid}
+    name = app.persona.session_cookie
+    sid = re.search(re.escape(name) + "=([^;]+)", " ".join(v for k, v in r.getheaders()
+                                                           if k == "Set-Cookie")).group(1)
+    return {"Cookie": name + "=" + sid}
 
 
 def get(app, cookie, path):
@@ -173,7 +174,7 @@ def seed(app):
     add_row(s, src_ip="192.0.2.144", method="POST", path="/login", route="/login", status=401,
             auth="failed", attempted_user="admin")
     add_row(s, src_ip="198.51.100.9", path="/api/v1/users", route="/api/v1/users", auth="forged",
-            canary="replayed",
+            canary="replayed", canary_label="APITOKEN",
             headers_json=json.dumps([["Authorization",
                                       "Bearer CANARY-c4n4ryC4n4ry-APITOKEN-NOT-A-SECRET"]]))
     add_geo(s, "198.51.100.23", "CN", "China", "Beijing", 39.9, 116.4, 4134, "Chinanet")
@@ -200,28 +201,30 @@ def assert_clean_html(body: bytes):
 
 def test_pages_need_session(app):
     from honeypot.handler import CONSOLE_CSP
+    _, missing = req(app, "GET", "/no-such-page")  # the console looks like nothing at all
     for path in PAGES:
         r, d = req(app, "GET", path)
-        assert r.status == 303 and r.getheader("Location") == "/login", path
+        assert r.status == 404 and r.getheader("Location") is None and d == missing, path
         r, d = req(app, "GET", path, tls=False)
         assert r.status == 404, path
     for path in ("/console/integrations", "/console/integrations/remove"):
         r, d = req(app, "POST", path, "csrf=x&key=" + KEY,
                    {"Content-Type": "application/x-www-form-urlencoded"})
-        assert r.status == 303 and r.getheader("Location") == "/login", path
+        assert r.status == 404 and r.getheader("Location") is None and d == missing, path
     assert "intel/config/abuseipdb.json" not in app.fake_bucket.objects
     for path in APIS + list(ASSETS) + ["/console/assets/nothing.js", "/console/whatever"]:
         r, d = req(app, "GET", path)
-        assert r.status == 303 and r.getheader("Location") == "/login", path
+        assert r.status == 404 and r.getheader("Location") is None and d == missing, path
         assert r.getheader("Content-Security-Policy") != CONSOLE_CSP, path
         blob = d + "".join(f"{k}:{v}" for k, v in r.getheaders()).encode()
         for word in (b"honeypot", b"Honeypot", b"cygne", b"Cygne", b"/console/assets/"):
             assert word not in blob, (path, word)
     # a forged session cookie changes nothing
-    r, _ = req(app, "GET", "/console/api/summary", headers={"Cookie": "__Host-sid=" + "B" * 43})
-    assert r.status == 303
-    r, _ = req(app, "PUT", "/console/whatever")
-    assert r.status == 303 and r.getheader("Location") == "/login"
+    r, _ = req(app, "GET", "/console/api/summary", headers={"Cookie": app.persona.session_cookie + "=" + "B" * 43})
+    assert r.status == 404
+    r, d = req(app, "PUT", "/console/whatever")
+    other, other_d = req(app, "PUT", "/no-such-page")
+    assert (r.status, r.getheader("Allow"), d) == (other.status, other.getheader("Allow"), other_d)
 
 
 def test_pages_render_with_session(app, operator_secret):

@@ -48,7 +48,15 @@ CREATE TABLE IF NOT EXISTS requests (
     sni TEXT,
     alpn TEXT,
     tls_offered TEXT,
-    operator INTEGER NOT NULL DEFAULT 0
+    operator INTEGER NOT NULL DEFAULT 0,
+    canary_label TEXT,
+    session_id TEXT,
+    rules_json TEXT,
+    rules_version TEXT,
+    release TEXT,
+    held TEXT,
+    last_pass REAL,
+    unverified INTEGER
 );
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
 CREATE INDEX IF NOT EXISTS requests_ip ON requests(src_ip);
@@ -122,7 +130,14 @@ REQUEST_COLUMNS = [
     "body_sample", "status", "resp_bytes", "latency_ms", "auth", "attempted_user",
     "canary", "tls_version", "tls_cipher", "ja3", "ja3_hash", "ja4", "sni", "alpn",
     "tls_offered", "operator",
+    # Since 1.2: which planted secret was used, the session, the rule matches
+    # ([{id, version, field, match}]), and what the sensor can say about its
+    # own state (release, rule set, last passed self-test, reasons to hold).
+    "canary_label", "session_id", "rules_json", "rules_version", "release", "held", "last_pass", "unverified",
 ]
+# requests.operator: who made the request. Everything but 0 stays out of the
+# attacker statistics and is never reported.
+VISITOR, OPERATOR, SELF_TEST = 0, 1, 2
 CONNECTION_COLUMNS = ["ts", "listener", "src_ip", "src_port", "kind", "detail",
                       "first_bytes", "ja3_hash", "ja4", "sni"]
 GEO_COLUMNS = ["country_code", "country_name", "city", "lat", "lon", "asn", "as_org"]
@@ -158,10 +173,16 @@ class Store:
             if path != ":memory:":
                 self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA synchronous=NORMAL")
+            self._db.execute("PRAGMA secure_delete=ON")  # overwrite what is deleted
             self._db.executescript(SCHEMA_SQL)
             cols = {r["name"] for r in self._db.execute("PRAGMA table_info(requests)")}
             if "operator" not in cols:  # databases from before 1.1
                 self._db.execute("ALTER TABLE requests ADD COLUMN operator INTEGER NOT NULL DEFAULT 0")
+            for col, kind in (("canary_label", "TEXT"), ("session_id", "TEXT"), ("rules_json", "TEXT"),
+                              ("rules_version", "TEXT"), ("release", "TEXT"), ("held", "TEXT"),
+                              ("last_pass", "REAL"), ("unverified", "INTEGER")):  # before 1.2
+                if col not in cols:
+                    self._db.execute(f"ALTER TABLE requests ADD COLUMN {col} {kind}")
             # Small: only the operator's own rows. Used to exclude their address.
             self._db.execute("CREATE INDEX IF NOT EXISTS requests_operator_ip "
                              "ON requests(src_ip) WHERE operator = 1")
@@ -185,7 +206,7 @@ class Store:
 
     # -- captures -----------------------------------------------------------
     def add_request(self, row: Dict[str, Any]) -> int:
-        row = dict(row, operator=1 if row.get("operator") else 0)
+        row = dict(row, operator=int(row.get("operator") or 0))
         vals = tuple(row.get(c) for c in REQUEST_COLUMNS)
         sql = "INSERT INTO requests ({}) VALUES ({})".format(
             ",".join(REQUEST_COLUMNS), ",".join("?" * len(REQUEST_COLUMNS)))
@@ -205,6 +226,49 @@ class Store:
     def import_connection(self, row: Dict[str, Any]) -> int:
         """Insert one exported connection under a new id. Returns the new id."""
         return self.add_connection(_from_export(row))
+
+    def mask_stored(self, masker: Any) -> int:
+        """Mask rows written before masking existed, once per database."""
+        if self.get_meta("masked") is not None:
+            return 0
+        n = last = 0
+        cols = ("path", "query", "headers_json", "user_agent", "host", "sni", "attempted_user", "body_sample",
+                "body_sha256")
+        while True:
+            rows = self.requests_after(last, 500)
+            if not rows:
+                break
+            for row in rows:
+                new = masker.row(row)
+                if any(new.get(c) != row.get(c) for c in cols):
+                    self._exec("UPDATE requests SET " + ", ".join(c + " = ?" for c in cols) + " WHERE id = ?",
+                               tuple(new.get(c) for c in cols) + (row["id"],))
+                    n += 1
+            last = int(rows[-1]["id"])
+        if n:
+            with self._lock:  # old pages and the write-ahead log still hold the clear text
+                self._db.execute("VACUUM")
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.set_meta("masked", "1")
+        return n
+
+    def held_counts(self) -> List[Tuple[str, int]]:
+        rows = self._query("SELECT held AS h, COUNT(*) AS n FROM requests WHERE operator = 0 AND held IS NOT NULL "
+                           "AND held != '' GROUP BY held ORDER BY n DESC LIMIT 50")
+        return [(r["h"], int(r["n"])) for r in rows]
+
+    def rule_counts(self, since: float) -> List[Tuple[str, int]]:
+        """[(rule id, requests)] since a time, busiest first."""
+        counts: Dict[str, int] = {}
+        for r in self._query("SELECT rules_json AS j, COUNT(*) AS n FROM requests WHERE operator = 0 AND ts >= ? "
+                             "AND rules_json IS NOT NULL AND rules_json != '[]' GROUP BY rules_json", (since,)):
+            try:
+                found = {m["id"] for m in json.loads(r["j"])}
+            except (ValueError, KeyError, TypeError):
+                continue
+            for i in found:
+                counts[i] = counts.get(i, 0) + int(r["n"])
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
 
     def request_count(self) -> int:
         return int(self._query("SELECT COUNT(*) AS n FROM requests")[0]["n"])
@@ -426,7 +490,7 @@ class Store:
                     first = top - len(rows) + 1
                     for i, row in enumerate(rows):
                         if table == "requests":
-                            row = dict(row, operator=1 if row.get("operator") else 0)
+                            row = dict(row, operator=int(row.get("operator") or 0))
                         self._db.execute(sql, (first + i,) + tuple(row.get(c) for c in cols))
                     done += len(rows)
                 self._db.execute("INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",

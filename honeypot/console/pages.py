@@ -20,6 +20,9 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import quote, urlencode
 
+from .. import rules as rules_mod
+from ..persona import SECRET_SOURCES
+
 DOCS_URL = "https://cygnenoir-cyber.github.io/isolated-cloud-honeypot/"
 COMPANY_URL = "https://cygnenoircyber.com"
 DBIP_URL = "https://db-ip.com"
@@ -34,20 +37,17 @@ NAV_ADMIN: List[Tuple[str, str]] = [
 ]
 RANGE_KEYS = ("1h", "24h", "7d", "30d")
 CLASS_LABELS: Dict[str, str] = {
-    "scanner": "Scanner", "script": "Script", "ai_crawler": "AI crawler", "ai_agent": "AI agent",
+    "scanner": "Scanner", "script": "Script", "automation": "Browser automation", "ai_crawler": "AI crawler", "ai_agent": "AI agent",
     "crawler": "Crawler", "browser": "Browser", "unknown": "Unknown", "none": "No user agent",
 }
 MIX_LABELS: Dict[str, str] = {
-    "scanner": "Scanners", "script": "Scripts", "ai_crawler": "AI crawlers", "ai_agent": "AI agents",
+    "scanner": "Scanners", "script": "Scripts", "automation": "Browser automation", "ai_crawler": "AI crawlers", "ai_agent": "AI agents",
     "crawler": "Crawlers", "browser": "Browsers", "unknown": "Unknown", "none": "No user agent",
 }
 BAND_LABELS = {"high": "75 to 100", "medium": "25 to 74", "low": "under 25", "unknown": "not checked"}
 CC_RE = re.compile(r"^[A-Z]{2}$")
 METHOD_CLASS = {"GET": "m-get", "HEAD": "m-get", "POST": "m-post", "PUT": "m-post",
                 "PATCH": "m-post", "DELETE": "m-del"}
-# Which decoy hands out which fake value (labels from pages.canary_value).
-CANARY_SOURCES = {"APPKEY": "/.env", "DBPASS": "/.env", "APITOKEN": "/.env", "JWT": "/.env",
-                  "GIT": "/.git/config", "CONFIG": "/config.json", "USERS": "/api/v1/users"}
 PILLS = {"forged": "<span class=\"pill bad\">canary</span>",
          "ok": "<span class=\"pill ok\">signed in</span>"}
 FEED_LIMIT = 200
@@ -573,6 +573,22 @@ def stat_cards(ctx: PageCtx, s: Dict[str, Any], prev: Dict[str, Any]) -> str:
             f"{''.join(cards)}</section>")
 
 
+def rules_panel(ctx: PageCtx) -> str:
+    """What the requests in this range were trying to do."""
+    known = rules_mod.load().rules
+    rows = []
+    for rid, n in ctx.store.rule_counts(ctx.since)[:15]:
+        r = known.get(rid)
+        if r:
+            refs = " ".join(r["cve"] + r["cwe"] + r["attack"])
+            rows.append(f"<tr><td class=\"mono dim\">{e(rid)}</td><td>{e(r['name'])}</td>"
+                        f"<td class=\"mono small\">{e(refs)}</td><td class=\"num\">{num(n)}</td></tr>")
+    table = ("<div class=\"table-wrap\"><table><thead><tr><th>Rule</th><th>Attempt</th><th>CVE, CWE, ATT&amp;CK</th>"
+             f"<th>Requests</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+             if rows else empty("No rule matched in this range."))
+    return panel("Attack attempts", table, f"<span class=\"dim small\">{e(ctx.range_key)}</span>")
+
+
 def overview(ctx: PageCtx) -> bytes:
     from . import queries
     s = _summary(ctx)
@@ -594,7 +610,7 @@ def overview(ctx: PageCtx) -> bytes:
         + "<div class=\"grid2\">"
         + panel("Live requests", feed_table(rows, ctx.now, "", OVERVIEW_ROWS),
                 "<span class=\"dim small\">click a row for the IP profile</span>")
-        + ip_panel(profile, first_ip, ctx.now) + "</div>")
+        + ip_panel(profile, first_ip, ctx.now) + "</div>" + rules_panel(ctx))
     return layout(ctx, "/console", "Overview", content, ranged=True, live=True)
 
 
@@ -790,22 +806,9 @@ def _coords(p: Dict[str, Any]) -> str:
         return ""
 
 
-def canary_label(cid: str, r: Dict[str, Any]) -> str:
-    """The label of the fake value an attacker replayed, found in the request."""
-    if not cid:
-        return ""
-    hay = " ".join(str(x) for x in (r.get("path"), r.get("query"), r.get("headers_json")) if x)
-    body = r.get("body_sample")
-    if isinstance(body, (bytes, bytearray)):
-        hay += " " + bytes(body).decode("latin-1")
-    m = re.search(r"CANARY-" + re.escape(cid) + r"-([A-Z0-9]{1,16})", hay)
-    return m.group(1) if m else ""
-
-
 def canaries(ctx: PageCtx) -> bytes:
-    cid = getattr(ctx.app, "canary_id", "") or ""
     found = _q(ctx.store,
-               "SELECT r.id, r.ts, r.src_ip, r.method, r.path, r.query, r.headers_json, r.body_sample, "
+               "SELECT r.id, r.ts, r.src_ip, r.method, r.path, r.canary_label, "
                "r.ua_class, r.status, g.country_code AS country_code, g.city AS city, "
                "g.country_name AS country_name, g.asn AS asn, g.as_org AS as_org, i.score AS score "
                f"FROM requests r {JOINS} "
@@ -813,8 +816,8 @@ def canaries(ctx: PageCtx) -> bytes:
                "ORDER BY r.id DESC LIMIT 200", (ctx.since,))
     body = []
     for r in found:
-        label = canary_label(cid, r)
-        src = CANARY_SOURCES.get(label, "")
+        label = r.get("canary_label") or ""
+        src = SECRET_SOURCES.get(label, "")
         key = (f"<span class=\"mono\">{e(label) or 'unknown'}</span>"
                f"<div class=\"dim small\">{('handed out by ' + e(src)) if src else ''}</div>")
         body.append(
@@ -830,7 +833,7 @@ def canaries(ctx: PageCtx) -> bytes:
               f"<tbody>{''.join(body)}</tbody></table></div>")
              if body else empty("No canary replays in this range. Every fake key the decoys hand out "
                                 "is watched; a replay shows up here."))
-    intro = ("<p class=\"dim intro\">The decoys hand out obviously fake keys. A request that sends "
+    intro = ("<p class=\"dim intro\">The decoys hand out made-up keys that work nowhere. A request that sends "
              "one back means someone harvested it and tried it.</p>")
     return layout(ctx, "/console/canaries", "Canaries",
                   intro + panel("Replays", table, f"<span class=\"dim small\">{num(len(found))}</span>"),
@@ -968,11 +971,28 @@ def integrations(ctx: PageCtx, error: str = "") -> bytes:
     return layout(ctx, "/console/integrations", "Integrations", content)
 
 
+def checks_panel(ctx: PageCtx) -> str:
+    """The sensor's checks of itself, and the records it holds back."""
+    sc = getattr(ctx.app, "selfcheck", None)
+    rows = [(name, "passed" if c["ok"] else "failed", fmt_when(c["at"], ctx.now))
+            for name, c in sorted((sc.own if sc else {}).items())]
+    if sc and sc.result:
+        rows.append(("self-test from outside", str(sc.result.get("state", ""))[:20],
+                     fmt_when(sc.last_pass, ctx.now) if sc.last_pass else "never passed"))
+    body = "".join(f"<dt>{e(a)}</dt><dd>{e(b)}, {e(c)}</dd>" for a, b, c in rows)
+    held = "".join(f"<dt>{e(h)}</dt><dd>{num(n)}</dd>" for h, n in ctx.store.held_counts())
+    return ("<div class=\"grid2 even\">"
+            + panel("Checks", f"<dl class=\"wide\">{body}</dl>" if body else empty("No check has run yet."))
+            + panel("Held records", "<p class=\"dim\">These failed a check. They stay here with the reason and are "
+                    "never reported.</p>" + (f"<dl class=\"wide\">{held}</dl>" if held else empty("None.")))
+            + "</div>")
+
+
 def settings(ctx: PageCtx) -> bytes:
     cfg = ctx.cfg
     g = lambda name, default="": getattr(cfg, name, default)  # noqa: E731
     rows = [
-        ("Target", g("target")), ("Environment", g("env")), ("Site name", g("site_name")),
+        ("Target", g("target")), ("Environment", g("env")), ("Site name", ctx.app.persona.site if hasattr(ctx.app, "persona") else g("site_name")),
         ("Region", g("region")), ("Instance", g("instance_id")), ("Release", _version()),
         ("Log destination", g("log_destination")),
         ("Central account", g("central_account_id") if g("log_destination") in ("central", "both") else ""),
@@ -997,7 +1017,7 @@ def settings(ctx: PageCtx) -> bytes:
             "bucket.</p>")
     content = ("<div class=\"grid2 even\">" + panel("Configuration", note + f"<dl class=\"wide\">{dl}</dl>")
                + panel("Runtime", f"<dl class=\"wide\">{dl2}</dl>" if dl2 else empty("No runtime data."))
-               + "</div>")
+               + "</div>" + checks_panel(ctx))
     return layout(ctx, "/console/settings", "Settings", content)
 
 

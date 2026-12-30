@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import email.utils
 import hashlib
 import hmac
 import http.client
@@ -135,6 +136,8 @@ class S3Bucket:
         # header is always self.host.
         self.endpoint: Tuple[str, int] = (self.host, 443)
         self.ssl_context: Optional[ssl.SSLContext] = None
+        # Seconds this host's clock is ahead of S3, from the last response.
+        self.clock_offset: Optional[float] = None
 
     # -- signing ------------------------------------------------------------
     def sign(self, method: str, path: str, query: str, body: bytes,
@@ -159,7 +162,7 @@ class S3Bucket:
         path = uri_encode_path(key)
         headers = self.sign("PUT", path, "", body, {
             "x-amz-acl": "bucket-owner-full-control",
-            "content-md5": base64.b64encode(hashlib.md5(body).digest()).decode("ascii"),
+            "content-md5": base64.b64encode(hashlib.md5(body, usedforsecurity=False).digest()).decode("ascii"),
             "content-type": content_type,
             "content-length": str(len(body)),
         }, now)
@@ -179,6 +182,11 @@ class S3Bucket:
                          headers=headers)
             resp = conn.getresponse()
             data = resp.read()
+            try:
+                sent = email.utils.parsedate_to_datetime(resp.getheader("Date") or "")
+                self.clock_offset = time.time() - sent.timestamp()
+            except (TypeError, ValueError, IndexError):
+                pass
             return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
         finally:
             conn.close()

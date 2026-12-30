@@ -1,0 +1,810 @@
+{
+ "schema": "cygne.rules/1",
+ "version": "2026.12.1",
+ "rules": [
+  {
+   "id": "HP-0001",
+   "version": 1,
+   "name": "Log4Shell JNDI lookup",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-917"
+   ],
+   "cve": [
+    "CVE-2021-44228"
+   ],
+   "match": [
+    {
+     "field": "any",
+     "regex": "\\$\\{jndi:|\\$\\{\\s?\\$\\{(?:lower|upper|env|sys|date|base64|:)|\\$\\{j\\$\\{"
+    }
+   ]
+  },
+  {
+   "id": "HP-0002",
+   "version": 1,
+   "name": "Shellshock function definition",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-78"
+   ],
+   "cve": [
+    "CVE-2014-6271"
+   ],
+   "match": [
+    {
+     "field": "headers",
+     "regex": "\\(\\)\\s{0,4}\\{\\s{0,4}(?::|_)?;?\\s{0,4}\\}\\s{0,4};"
+    }
+   ]
+  },
+  {
+   "id": "HP-0003",
+   "version": 1,
+   "name": "Apache httpd path traversal",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-22"
+   ],
+   "cve": [
+    "CVE-2021-41773",
+    "CVE-2021-42013"
+   ],
+   "match": [
+    {
+     "field": "raw_path",
+     "regex": "/(?:cgi-bin|icons)/(?:[^\\s?]{0,40}/)?(?:\\.%2e|%2e%2e|%2e\\.|%%32%65|\\.%%32%65)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0004",
+   "version": 1,
+   "name": "PHPUnit eval-stdin",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-94"
+   ],
+   "cve": [
+    "CVE-2017-9841"
+   ],
+   "match": [
+    {
+     "field": "path",
+     "regex": "/phpunit/(?:[^\\s]{0,60}/)?eval-stdin\\.php"
+    }
+   ]
+  },
+  {
+   "id": "HP-0005",
+   "version": 1,
+   "name": "ThinkPHP invokefunction",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-94"
+   ],
+   "cve": [
+    "CVE-2018-20062"
+   ],
+   "match": [
+    {
+     "field": "target",
+     "regex": "think\\\\?.{0,3}app/invokefunction"
+    }
+   ]
+  },
+  {
+   "id": "HP-0006",
+   "version": 1,
+   "name": "PHP-CGI argument injection",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-78"
+   ],
+   "cve": [
+    "CVE-2024-4577"
+   ],
+   "match": [
+    {
+     "field": "raw_target",
+     "regex": "\\?(?:%ad|\\xad)(?:d|h)"
+    },
+    {
+     "field": "raw_target",
+     "regex": "%add\\+(?:allow_url_include|auto_prepend_file|cgi\\.)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0007",
+   "version": 1,
+   "name": "Spring4Shell class loader binding",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-94"
+   ],
+   "cve": [
+    "CVE-2022-22965"
+   ],
+   "match": [
+    {
+     "field": "any",
+     "regex": "class\\.module\\.classloader\\."
+    }
+   ]
+  },
+  {
+   "id": "HP-0008",
+   "version": 1,
+   "name": "Confluence OGNL injection",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-917"
+   ],
+   "cve": [
+    "CVE-2022-26134"
+   ],
+   "match": [
+    {
+     "field": "path",
+     "regex": "^/\\$\\{.{0,200}(?:@java\\.lang|getruntime|scriptengine)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0009",
+   "version": 1,
+   "name": "Citrix ADC path traversal",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-22"
+   ],
+   "cve": [
+    "CVE-2019-19781"
+   ],
+   "match": [
+    {
+     "field": "raw_path",
+     "regex": "/vpn/(?:\\.\\.|%2e%2e)/vpns/"
+    }
+   ]
+  },
+  {
+   "id": "HP-0010",
+   "version": 1,
+   "name": "F5 BIG-IP TMUI traversal",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-22"
+   ],
+   "cve": [
+    "CVE-2020-5902"
+   ],
+   "match": [
+    {
+     "field": "path",
+     "regex": "/tmui/login\\.jsp/\\.\\.;/"
+    }
+   ]
+  },
+  {
+   "id": "HP-0011",
+   "version": 1,
+   "name": "F5 BIG-IP iControl REST command",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-306"
+   ],
+   "cve": [
+    "CVE-2022-1388",
+    "CVE-2021-22986"
+   ],
+   "match": [
+    {
+     "field": "path",
+     "regex": "^/mgmt/tm/util/bash"
+    }
+   ]
+  },
+  {
+   "id": "HP-0012",
+   "version": 1,
+   "name": "FortiOS SSL VPN file read",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-22"
+   ],
+   "cve": [
+    "CVE-2018-13379"
+   ],
+   "match": [
+    {
+     "field": "target",
+     "regex": "/remote/fgt_lang\\?lang=.{0,60}\\.\\."
+    }
+   ]
+  },
+  {
+   "id": "HP-0013",
+   "version": 1,
+   "name": "Exchange ProxyShell",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-918"
+   ],
+   "cve": [
+    "CVE-2021-34473"
+   ],
+   "match": [
+    {
+     "field": "target",
+     "regex": "/autodiscover/autodiscover\\.json\\?.{0,80}(?:@|/mapi|/powershell|/ews)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0014",
+   "version": 1,
+   "name": "TP-Link Archer command injection",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-77"
+   ],
+   "cve": [
+    "CVE-2023-1389"
+   ],
+   "match": [
+    {
+     "field": "target",
+     "regex": "/cgi-bin/luci/;stok=/locale"
+    }
+   ]
+  },
+  {
+   "id": "HP-0015",
+   "version": 1,
+   "name": "D-Link NAS command injection",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-77"
+   ],
+   "cve": [
+    "CVE-2024-3273"
+   ],
+   "match": [
+    {
+     "field": "target",
+     "regex": "/cgi-bin/nas_sharing\\.cgi\\?.{0,120}(?:user=messagebus|system=)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0016",
+   "version": 1,
+   "name": "Hikvision language command injection",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-78"
+   ],
+   "cve": [
+    "CVE-2021-36260"
+   ],
+   "match": [
+    {
+     "field": "path",
+     "regex": "^/sdk/weblanguage"
+    }
+   ]
+  },
+  {
+   "id": "HP-0017",
+   "version": 1,
+   "name": "GPON router command injection",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-78"
+   ],
+   "cve": [
+    "CVE-2018-10561",
+    "CVE-2018-10562"
+   ],
+   "match": [
+    {
+     "field": "target",
+     "regex": "/gponform/diag_form\\?"
+    }
+   ]
+  },
+  {
+   "id": "HP-0018",
+   "version": 1,
+   "name": "Laravel Ignition file write",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-94"
+   ],
+   "cve": [
+    "CVE-2021-3129"
+   ],
+   "match": [
+    {
+     "field": "path",
+     "regex": "^/_ignition/execute-solution"
+    }
+   ]
+  },
+  {
+   "id": "HP-0019",
+   "version": 1,
+   "name": "WebLogic console bypass",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-22"
+   ],
+   "cve": [
+    "CVE-2020-14882"
+   ],
+   "match": [
+    {
+     "field": "raw_path",
+     "regex": "/console/(?:css|images)/(?:%252e%252e|\\.\\.)%252f"
+    }
+   ]
+  },
+  {
+   "id": "HP-0020",
+   "version": 1,
+   "name": "Struts OGNL content type",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-917"
+   ],
+   "cve": [
+    "CVE-2017-5638"
+   ],
+   "match": [
+    {
+     "field": "header:content-type",
+     "regex": "%\\{.{0,400}(?:#|ognl|multipart)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0021",
+   "version": 1,
+   "name": "GeoServer property evaluation",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-95"
+   ],
+   "cve": [
+    "CVE-2024-36401"
+   ],
+   "match": [
+    {
+     "field": "any",
+     "regex": "valuereference(?:=|>).{0,40}exec\\s?\\(\\s?java\\.lang\\.runtime"
+    }
+   ]
+  },
+  {
+   "id": "HP-0022",
+   "version": 1,
+   "name": "Pulse Secure file read",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-22"
+   ],
+   "cve": [
+    "CVE-2019-11510"
+   ],
+   "match": [
+    {
+     "field": "target",
+     "regex": "/dana-na/(?:\\.\\.|[^\\s]{0,40}/\\.\\.)/dana/"
+    }
+   ]
+  },
+  {
+   "id": "HP-0100",
+   "version": 1,
+   "name": "Environment file requested",
+   "kind": "recon",
+   "attack": [
+    "T1552.001",
+    "T1595.003"
+   ],
+   "cwe": [
+    "CWE-538"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "path",
+     "regex": "/\\.env(?:\\.[a-z0-9_.-]{1,24})?$"
+    }
+   ]
+  },
+  {
+   "id": "HP-0101",
+   "version": 1,
+   "name": "Git repository requested",
+   "kind": "recon",
+   "attack": [
+    "T1552.001",
+    "T1595.003"
+   ],
+   "cwe": [
+    "CWE-527"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "path",
+     "regex": "/\\.git/(?:config|head|index|logs|refs|objects)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0102",
+   "version": 1,
+   "name": "Backup or key file requested",
+   "kind": "recon",
+   "attack": [
+    "T1552.001",
+    "T1595.003"
+   ],
+   "cwe": [
+    "CWE-530"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "path",
+     "regex": "/(?:\\.aws/credentials|\\.ssh/|id_rsa|wp-config\\.php[.~]|[a-z0-9_.-]{1,60}\\.(?:sql|bak|old|swp|pem|key|kdbx)(?:\\.gz|\\.zip)?$)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0103",
+   "version": 1,
+   "name": "Management endpoint requested",
+   "kind": "recon",
+   "attack": [
+    "T1595.002"
+   ],
+   "cwe": [
+    "CWE-200"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "path",
+     "regex": "/(?:actuator(?:/[a-z]{2,20})?|server-status|server-info|phpinfo\\.php|info\\.php|_profiler/[a-z]{0,20}|debug/pprof|metrics)/?$"
+    }
+   ]
+  },
+  {
+   "id": "HP-0110",
+   "version": 1,
+   "name": "Path traversal",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-22"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "target",
+     "regex": "(?:\\.\\.[/\\\\]){2,}|(?:\\.\\.[/\\\\]).{0,80}(?:etc/passwd|win\\.ini|boot\\.ini)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0111",
+   "version": 1,
+   "name": "Operating system command injection",
+   "kind": "exploit",
+   "attack": [
+    "T1190",
+    "T1059"
+   ],
+   "cwe": [
+    "CWE-78"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "any",
+     "regex": "(?:[;|`\\n]|&&|\\$\\(|%0a)\\s{0,4}(?:wget|curl|tftp|busybox|chmod|uname|whoami|id|cat\\s{1,4}/etc|nc|bash|sh|python[23]?|perl|powershell)(?:\\s|;|\\||&|`|\\)|$|\\x00|\\$\\{ifs)|&\\s{0,4}(?:wget|curl|tftp|busybox|chmod|cat|nc|bash|sh|python[23]?|perl|powershell)\\s{1,4}[-/\\w]"
+    }
+   ]
+  },
+  {
+   "id": "HP-0112",
+   "version": 1,
+   "name": "SQL injection",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-89"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "any",
+     "regex": "\\bunion(?:\\s|/\\*.{0,20}\\*/){1,8}(?:all\\s{1,4})?select\\b|['\\\")]\\s{0,4}(?:or|and)\\s{1,4}['\\\"(]?\\d{1,6}['\\\"]?\\s{0,4}=\\s{0,4}['\\\"]?\\d|\\b(?:sleep|pg_sleep|benchmark)\\(\\s{0,4}\\d|\\bwaitfor\\s{1,4}delay\\s{0,4}['\\\"]|\\b(?:extractvalue|updatexml)\\s{0,4}\\("
+    }
+   ]
+  },
+  {
+   "id": "HP-0113",
+   "version": 1,
+   "name": "Cross-site scripting probe",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-79"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "target",
+     "regex": "<script[\\s>]|\\bonerror\\s{0,4}=|javascript:alert|<svg[^>]{0,60}onload"
+    }
+   ]
+  },
+  {
+   "id": "HP-0114",
+   "version": 1,
+   "name": "Cloud metadata address",
+   "kind": "exploit",
+   "attack": [
+    "T1552.005"
+   ],
+   "cwe": [
+    "CWE-918"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "any",
+     "regex": "169\\.254\\.169\\.254|metadata\\.google\\.internal|\\[?fd00:ec2::254\\]?"
+    }
+   ]
+  },
+  {
+   "id": "HP-0115",
+   "version": 1,
+   "name": "XML external entity",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-611"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "body",
+     "regex": "<!entity\\s[^>]{0,200}\\bsystem\\b"
+    }
+   ]
+  },
+  {
+   "id": "HP-0116",
+   "version": 1,
+   "name": "PHP code in the request",
+   "kind": "exploit",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-94"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "any",
+     "regex": "<\\?php|php://(?:input|filter)|allow_url_include|\\bbase64_decode\\s?\\(|\\beval\\s?\\(\\s{0,4}(?:\\$|@|['\\\"]|base64_decode|gzinflate|str_rot13|stripslashes)"
+    }
+   ]
+  },
+  {
+   "id": "HP-0120",
+   "version": 1,
+   "name": "WordPress login attempt",
+   "kind": "login",
+   "attack": [
+    "T1110"
+   ],
+   "cwe": [
+    "CWE-307"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "post_path",
+     "regex": "/wp-login\\.php$"
+    },
+    {
+     "field": "body",
+     "regex": "<methodName>\\s{0,8}(?:wp|metaWeblog|blogger|mt)\\.|\\bwp\\.getUsersBlogs\\b"
+    }
+   ]
+  },
+  {
+   "id": "HP-0121",
+   "version": 1,
+   "name": "Login attempt on a decoy",
+   "kind": "login",
+   "attack": [
+    "T1110"
+   ],
+   "cwe": [
+    "CWE-307"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "post_path",
+     "regex": "^/(?:login|admin|api/v[1-4]/auth/login)$"
+    },
+    {
+     "field": "header:authorization",
+     "regex": "^basic "
+    }
+   ]
+  },
+  {
+   "id": "HP-0122",
+   "version": 1,
+   "name": "Webshell requested",
+   "kind": "recon",
+   "attack": [
+    "T1505.003"
+   ],
+   "cwe": [
+    "CWE-506"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "path",
+     "regex": "/(?:alfa|c99|r57|wso|b374k|shell|cmd|webshell|adminer|mini(?:shell)?(?=\\.)|1337)[a-z0-9_-]{0,12}\\.(?:php|jsp|aspx?|cgi)$"
+    }
+   ]
+  },
+  {
+   "id": "HP-0130",
+   "version": 1,
+   "name": "Planted secret used",
+   "kind": "login",
+   "attack": [
+    "T1078"
+   ],
+   "cwe": [
+    "CWE-522"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "canary",
+     "regex": "."
+    }
+   ]
+  },
+  {
+   "id": "HP-0140",
+   "version": 1,
+   "name": "Proxy request",
+   "kind": "recon",
+   "attack": [
+    "T1190"
+   ],
+   "cwe": [
+    "CWE-441"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "route",
+     "regex": "^/\\{proxy\\}$"
+    }
+   ]
+  },
+  {
+   "id": "HP-0150",
+   "version": 1,
+   "name": "AI service probe",
+   "kind": "recon",
+   "attack": [
+    "T1595.003"
+   ],
+   "cwe": [
+    "CWE-306"
+   ],
+   "cve": [],
+   "match": [
+    {
+     "field": "path",
+     "regex": "^/(?:api/(?:tags|generate|chat|pull|show)|v1/(?:models|chat/completions|completions|embeddings)|mcp|sse|collections)/?$"
+    }
+   ]
+  }
+ ]
+}

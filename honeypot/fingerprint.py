@@ -108,7 +108,7 @@ def ja3(ch: ClientHello) -> Tuple[str, str]:
         return "-".join(str(v) for v in vals if not is_grease(v))
     s = ",".join([str(ch.legacy_version), j(ch.ciphers), j(ch.extensions),
                   j(ch.groups), j(ch.point_formats)])
-    return s, hashlib.md5(s.encode("ascii")).hexdigest()  # noqa: S324 - fingerprint, not security
+    return s, hashlib.md5(s.encode("ascii"), usedforsecurity=False).hexdigest()  # noqa: S324 - fingerprint, not security
 
 
 _JA4_VERSIONS = {0x0304: "13", 0x0303: "12", 0x0302: "11", 0x0301: "10", 0x0300: "s3"}
@@ -195,7 +195,8 @@ _UA_RULES: List[Tuple[str, str, str]] = [
     (r"Firecrawl|FirecrawlAgent", "firecrawl", "ai_agent"),
     (r"Crawl4AI|crawl4ai", "crawl4ai", "ai_agent"),
     (r"browser-use|BrowserUse", "browser-use", "ai_agent"),
-    (r"HeadlessChrome", "headless-chrome", "ai_agent"),
+    # browser automation: a tool, not evidence of an AI agent
+    (r"HeadlessChrome", "headless-chrome", "automation"),
     # scanners
     (r"Nuclei|ProjectDiscovery", "nuclei", "scanner"),
     (r"zgrab", "zgrab", "scanner"),
@@ -238,7 +239,7 @@ _UA_RULES: List[Tuple[str, str, str]] = [
     (r"libwww-perl", "perl", "script"),
     (r"PostmanRuntime", "postman", "script"),
     (r"Scrapy", "scrapy", "script"),
-    (r"Playwright|Puppeteer|Selenium|PhantomJS", "automation", "ai_agent"),
+    (r"Playwright|Puppeteer|Selenium|PhantomJS", "automation", "automation"),
     # browsers last
     (r"Edg/", "edge", "browser"),
     (r"OPR/|Opera", "opera", "browser"),
@@ -251,7 +252,7 @@ _UA_COMPILED = [(re.compile(p), fam, cls) for p, fam, cls in _UA_RULES]
 
 def classify_user_agent(ua: Optional[str]) -> Tuple[str, str]:
     """(class, family). Class is ai_crawler, ai_agent, scanner, crawler,
-    script, browser, none or unknown."""
+    script, automation, browser, none or unknown."""
     if not ua:
         return "none", "none"
     for rx, fam, cls in _UA_COMPILED:

@@ -101,7 +101,7 @@ def build_tar(entries: List[Tuple[str, str]]) -> bytes:
         for arcname, path in sorted(entries):
             with open(path, "rb") as fh:
                 data = fh.read()
-            if arcname.endswith((".sh", ".py", ".service", ".css", ".lock", ".js", ".svg", ".html")):
+            if arcname.endswith((".sh", ".py", ".service", ".css", ".lock", ".js", ".json", ".svg", ".html")):
                 data = data.replace(b"\r\n", b"\n")  # Windows checkouts
             info = tarfile.TarInfo(arcname)
             info.size = len(data)

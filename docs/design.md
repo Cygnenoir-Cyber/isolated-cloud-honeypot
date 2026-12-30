@@ -11,10 +11,10 @@ this repository alone, into any AWS account and region.
 
 ## Fixed requirements (from the project owner)
 
-* One free-tier EC2 instance, its own VPC, public IPv4, no domain. Port 80 and
+* One small EC2 instance, its own VPC, public IPv4, no domain. Port 80 and
   a self-signed 443. Nothing attached beyond what it strictly needs.
-* A public UI plus a decoy ("ragebait") fake API. Fake secrets are obvious
-  canaries, never look-alikes of real provider keys.
+* A public UI plus a decoy ("ragebait") fake API. Fake secrets work
+  nowhere and are never look-alikes of real provider keys.
 * SQLite records every request: who (source IP and port, user agent, all
   headers), where (method, path, query, body size, bounded body sample), and
   by what (client fingerprint signals that need no outbound call).
@@ -141,7 +141,7 @@ UTC minute per destination, as the format asks.
 
 ## Network and isolation
 
-* VPC `10.42.0.0/24` (parameter), one public subnet, internet gateway (needed
+* VPC with a random `10.x.y.0/24` (parameter), one public subnet, internet gateway (needed
   for inbound), IPv4 only.
 * Security group: inbound TCP 80 and 443 from anywhere. Outbound: TCP 443 to
   the region's S3 managed prefix list only. Security groups are stateful, so
@@ -188,9 +188,9 @@ Decoy API and bait: `/api/v1/status`, `/api/v1/auth/login`,
 `/graphql`, `/openapi.json`, `/robots.txt`, `/llms.txt`, `/sitemap.xml`,
 `/.well-known/security.txt`, `/.env`, `/.git/config`, `/admin` (HTTP Basic
 challenge), `/config.json`; everything else is `/{unmatched}` (proxy probes
-`/{proxy}`, unparsable requests `/{malformed}` with method `INVALID`). The fake secrets are strings like
-`CANARY-<id>-NOT-A-SECRET`; `<id>` is random per instance, and any
-later request carrying it is tagged `canary=replayed` and logged with
+`/{proxy}`, unparsable requests `/{malformed}` with method `INVALID`). The fake secrets are random per
+instance with no fixed shape. They are looked up by value, and any later
+request carrying one is tagged `canary=replayed` and logged with
 `auth` `forged`.
 
 ### Operator login (`/login` over HTTPS, console at `/console`)
@@ -202,7 +202,7 @@ later request carrying it is tagged `canary=replayed` and logged with
   characters. Body at most 1 KiB, `application/x-www-form-urlencoded` only,
   exactly those three fields once each. Anything else is a failure with the
   same response.
-* The page says "8 to 16 characters". The input has no `maxlength`, the server
+* The page claims a short maximum, different on each install. The input has no `maxlength`, the server
   accepts up to 120.
 * argon2id verification always runs (against the real hash) whether or not the
   username matched, and both results are combined after the fact; the
@@ -213,16 +213,19 @@ later request carrying it is tagged `canary=replayed` and logged with
   in 15 minutes lock the IP for 1 hour; per real username, 10 failures in 1
   hour lock the account for 1 hour (attackers who do not know the username
   cannot lock the operator out).
-* CSRF: a `__Host-pre` cookie with a random value and a form token that is
+* CSRF: a `__Host-` cookie (its name differs on each install) with a random value and a form token that is
   its HMAC under a per-boot key, compared in constant time; `Sec-Fetch-Site`
   must be `same-origin` or `none` when present.
-* Session: `__Host-sid` cookie, 32 random bytes, stored as SHA-256 only,
+* Session: a second `__Host-` cookie, 32 random bytes, stored as SHA-256 only,
   bound to the source IP, 30 minute idle and 8 hour absolute expiry,
   `Secure; HttpOnly; SameSite=Strict`. Logout is a POST with CSRF.
 * Login bodies are never stored in SQLite and passwords are never logged;
   only the attempted username (charset checked) and the outcome.
 
 ### Headers on every response
+
+The order, and which of the last three optional headers appear on decoy pages,
+differ on each install.
 
 `Content-Security-Policy: default-src 'none'; style-src 'self';
 img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
@@ -237,11 +240,11 @@ it for IP addresses.
 Time, listener, source IP and port, method, raw path and query (bounded),
 route template, HTTP version, Host, User-Agent, every header in arrival order
 with original casing (each value at most 1 KiB, 16 KiB total), declared
-`Content-Length`, bytes read, SHA-256 of the body read, the first 2 KiB of
-the body (not for `/login`), status, response size, latency, and
+`Content-Length`, bytes read, SHA-256 of the masked body, the first 2 KiB of
+the masked body (not for `/login`), status, response size, latency, and
 fingerprints: JA3 string and hash, JA4, TLS version and cipher, SNI, ALPN,
-user-agent class (`ai_crawler`, `ai_agent`, `scanner`, `script`, `browser`,
-`unknown`) and family from a local pattern list, header-order hash, whether
+user-agent class (`ai_crawler`, `ai_agent`, `scanner`, `script`, `automation`,
+`browser`, `unknown`) and family from a local pattern list, header-order hash, whether
 Host is a bare IP. Non-HTTP and failed-TLS connections are stored in a
 `connections` table. The database is pruned by age and size.
 
@@ -262,4 +265,3 @@ kind: browser|cli}` when known, and `tags` carries `listener`, `ua_class`,
   each would be one more thing attached.
 * Interface endpoints (SSM, CloudWatch Logs): they cost money and widen
   egress.
-* A license file: the company chooses it.

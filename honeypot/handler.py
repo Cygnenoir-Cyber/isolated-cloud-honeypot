@@ -14,8 +14,9 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import cygne_access, fingerprint, pages, site_pages
-from .auth import (LOGIN_BODY_MAX, PRE_COOKIE, SESSION_ABSOLUTE_S, SESSION_COOKIE,
-                   COOKIE_VALUE_RE, new_token, parse_login_body, safe_username)
+from .persona import Persona
+from .auth import (LOGIN_BODY_MAX, SESSION_ABSOLUTE_S, COOKIE_VALUE_RE,
+                   new_token, parse_login_body, safe_username)
 
 MAX_REQUEST_LINE = 8192
 MAX_BODY_READ = 64 * 1024
@@ -53,7 +54,6 @@ EXACT_ROUTES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "/status": ("/status", ("GET",)),
     "/login": ("/login", ("GET", "POST")),
     "/logout": ("/logout", ("POST",)),
-    "/static/app.css": ("/static/app.css", ("GET",)),
     "/robots.txt": ("/robots.txt", ("GET",)),
     "/sitemap.xml": ("/sitemap.xml", ("GET",)),
     "/llms.txt": ("/llms.txt", ("GET",)),
@@ -79,7 +79,27 @@ DST = {"/login": "auth", "/api/v1/auth/login": "auth", "/admin": "auth", "/logou
 # Request bodies of these routes carry secrets (password, AbuseIPDB key) and
 # are never sampled into SQLite.
 NO_BODY_SAMPLE_ROUTES = frozenset({"/login", "/console/integrations", "/console/integrations/remove"})
-_REDACT_COOKIES_RE = re.compile(r"((?:^|;)\s*__Host-(?:sid|pre)=)[^;]*")
+API_RE = re.compile(r"^/api/v[1-4](/.*)$")
+
+
+def decoy_headers(persona: Persona) -> List[Tuple[str, str]]:
+    """The security headers of the public site: the same protection on every
+    install, in the install's own order and wording, so the header block does
+    not identify the project."""
+    out = []
+    for k, v in SECURITY_HEADERS:
+        sep = {"Content-Security-Policy": "; ", "Permissions-Policy": ", "}.get(k)
+        if sep:
+            parts = persona.shuffle("hv" + k, v.split(sep))
+            if k == "Permissions-Policy":
+                parts = parts[:persona.r("pp").randint(2, len(parts))]
+            v = sep.join(parts)
+        out.append((k, v))
+    optional = ("Permissions-Policy", "Cross-Origin-Opener-Policy", "Cross-Origin-Resource-Policy")
+    return persona.shuffle("headers", [h for h in out if h[0] not in optional or persona.r("h" + h[0]).random() < 0.5])
+
+
+UNMATCHED_METHODS = ("GET", "POST")
 
 
 class Response:
@@ -92,22 +112,14 @@ class Response:
         self.csp = csp  # replaces the default Content-Security-Policy when set
 
 
-def _fixed(status: int, text: str) -> Response:
-    return Response(status, (text + "\n").encode("ascii"), TEXT)
-
-
-def _json(status: int, obj: Any, headers: Optional[List[Tuple[str, str]]] = None) -> Response:
-    return Response(status, json.dumps(obj).encode("utf-8"), JSON, headers)
-
-
-def parse_cookies(header: Optional[str]) -> Dict[str, str]:
-    """Only the two cookie names this app sets, only well-formed values."""
+def parse_cookies(header: Optional[str], names: Tuple[str, ...]) -> Dict[str, str]:
+    """Only the cookie names this app sets, only well-formed values."""
     out: Dict[str, str] = {}
     if not header or len(header) > 4096:
         return out
     for part in header.split(";"):
         name, _, value = part.strip().partition("=")
-        if name in (PRE_COOKIE, SESSION_COOKIE) and COOKIE_VALUE_RE.match(value):
+        if name in names and COOKIE_VALUE_RE.match(value):
             out[name] = value
     return out
 
@@ -124,7 +136,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return
 
     def version_string(self) -> str:
-        return self.server.app.cfg.server_header
+        return self.server.app.persona.server_header
 
     # -- the request cycle ------------------------------------------------------
     def setup(self) -> None:
@@ -136,7 +148,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send_error(self, code: int, message: Optional[str] = None, explain: Optional[str] = None) -> None:
         """Fixed body, never the client's input."""
         self.close_connection = True
-        self._send(Response(code, b"Bad request\n" if code < 500 else b"Error\n", TEXT), head=False)
+        self._send(self._error(code), head=False)
+
+    def _error(self, status: int, headers: Optional[List[Tuple[str, str]]] = None) -> Response:
+        body, ctype = pages.error_text(self.server.app.persona, status)
+        return Response(status, body, ctype, headers)
+
+    def _api_error(self, status: int, kind: str, headers: Optional[List[Tuple[str, str]]] = None) -> Response:
+        return Response(status, pages.error_json(self.server.app.persona, kind), JSON, headers)
 
     def handle_one_request(self) -> None:
         self.close_connection = True
@@ -159,7 +178,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if len(self.raw_requestline) > MAX_REQUEST_LINE:
             self.request_version = "HTTP/1.1"
-            self._send(_fixed(414, "URI too long"), head=False)
+            self._send(self._error(414), head=False)
             self._record_malformed()
             return
         try:
@@ -177,9 +196,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (socket.timeout, ConnectionError, OSError):
             pass
         except Exception as exc:  # noqa: BLE001 - never let a bug kill the thread silently
-            print(f"handler error: {exc!r}", file=sys.stderr)
+            # The type only: the message can quote what the client sent.
+            print(f"handler error: {type(exc).__name__}", file=sys.stderr)
             if not self.resp_status:
-                self._send(_fixed(500, "Error"), head=False)
+                self._send(self._error(500), head=False)
         try:
             self.wfile.flush()
         except OSError:
@@ -197,7 +217,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", resp.ctype)
             self.send_header("Content-Length", str(len(resp.body)))
             self.send_header("Connection", "close")
-            for k, v in SECURITY_HEADERS:
+            for k, v in (SECURITY_HEADERS if resp.csp else self.server.app.decoy_headers):
                 if k == "Content-Security-Policy" and resp.csp:
                     v = resp.csp
                 self.send_header(k, v)
@@ -233,6 +253,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.ctx["path"]
         if self.command == "CONNECT" or path.startswith(("http://", "https://")):
             return "/{proxy}", ()
+        if path == self.server.app.persona.css_path:
+            return "/{stylesheet}", ("GET",)
+        api = API_RE.match(path)  # any version works; the route keeps one name
+        if api:
+            path = "/api/v1" + api.group(1)
         if path in EXACT_ROUTES:
             return EXACT_ROUTES[path]
         if path == "/console" or path.startswith("/console/"):
@@ -240,7 +265,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return router.route_for(path)
         if USER_ID_RE.match(path):
             return "/api/v1/users/{id}", ("GET",)
-        return "/{unmatched}", ("GET", "POST")
+        return "/{unmatched}", UNMATCHED_METHODS
+
+    def _not_allowed(self, methods: Tuple[str, ...]) -> Response:
+        allow = ", ".join(methods + (("HEAD",) if "GET" in methods else ()))
+        return self._error(405, [("Allow", allow)])
+
+    def _unmatched(self, method: str) -> Response:
+        """What any path that does not exist answers."""
+        return self._error(404) if method in UNMATCHED_METHODS else self._not_allowed(UNMATCHED_METHODS)
 
     def _dispatch(self) -> None:
         app = self.server.app
@@ -257,54 +290,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         method = "GET" if head else self.command
 
         if self.plain_on_tls:
-            return self._send(_fixed(400, "The plain HTTP request was sent to HTTPS port"), head)
+            return self._send(self._error(400), head)
         if route == "/{proxy}":
-            return self._send(_fixed(400, "Bad request"), head)
+            return self._send(self._error(400), head)
         if route.startswith("/console"):
             # The router checks the session before the method, so strangers
             # learn nothing about which console routes exist.
             from .console import router
             return self._send(router.dispatch(self, route, method), head)
         if methods and method not in methods:
-            allow = ", ".join(methods + (("HEAD",) if "GET" in methods else ()))
-            return self._send(Response(405, b"Method not allowed\n", TEXT, [("Allow", allow)]), head)
+            return self._send(self._not_allowed(methods), head)
 
-        site = app.cfg.site_name
-        cid = app.canary_id
-        if route == "/":
-            return self._send(Response(200, site_pages.landing(site), HTML), head)
-        if route == "/pricing":
-            return self._send(Response(200, site_pages.pricing(site), HTML), head)
-        if route == "/docs":
-            return self._send(Response(200, site_pages.docs(site), HTML), head)
-        if route == "/status":
-            return self._send(Response(200, site_pages.status(site), HTML), head)
-        if route == "/static/app.css":
-            return self._send(Response(200, site_pages.CSS, "text/css; charset=utf-8"), head)
-        if route == "/robots.txt":
-            return self._send(Response(200, pages.ROBOTS), head)
-        if route == "/sitemap.xml":
-            return self._send(Response(200, pages.SITEMAP, "application/xml"), head)
-        if route == "/llms.txt":
-            return self._send(Response(200, pages.llms_txt(site), "text/markdown; charset=utf-8"), head)
-        if route == "/.well-known/security.txt":
-            return self._send(Response(200, pages.SECURITY_TXT), head)
-        if route in ("/openapi.json", "/swagger.json"):
-            return self._send(Response(200, pages.openapi(site), JSON), head)
-        if route == "/.env":
-            return self._send(Response(200, pages.dotenv(cid)), head)
-        if route == "/.git/config":
-            return self._send(Response(200, pages.git_config(cid)), head)
-        if route == "/config.json":
-            return self._send(Response(200, pages.config_json(cid), JSON), head)
+        document = app.document(route)
+        if document is not None:
+            return self._send(Response(200, *document), head)
         if route == "/admin":
-            return self._send(Response(401, b"Unauthorized\n", TEXT,
-                                       [("WWW-Authenticate", 'Basic realm="Restricted"')]), head)
-        if route == "/api/v1/status":
-            return self._send(_json(200, {"status": "ok", "version": "2.3.1"}), head)
+            return self._send(self._error(401, [("WWW-Authenticate", f'Basic realm="{app.persona.realm}"')]), head)
         if route == "/api/v1/auth/login":
             self._decoy_login_user()
-            return self._send(_json(401, {"error": "invalid_credentials"}), head)
+            return self._send(self._api_error(401, "credentials"), head)
         if route in ("/api/v1/users", "/api/v1/users/{id}", "/api/v1/keys",
                      "/api/v1/admin/export", "/graphql"):
             return self._send(self._decoy_api(route), head)
@@ -312,7 +316,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(self._login(method), head)
         if route == "/logout":
             return self._send(self._logout(), head)
-        return self._send(_fixed(404, "Not found"), head)
+        return self._send(self._error(404), head)
 
     # -- decoys --------------------------------------------------------------
     def _auth_signals(self) -> None:
@@ -329,10 +333,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.ctx["attempted_user"] = safe_username(user.partition(":")[0])
                 except (ValueError, UnicodeDecodeError):
                     pass
+        # Planted secrets are looked up by value before masking hides them.
         hay = [self.raw_requestline.decode("latin-1")] + [v for _, v in self.headers.items()]
         hay.append(self.body.decode("latin-1"))
-        if any(app.canary_id in h for h in hay):
+        label = app.persona.find_secret(hay)
+        if label:
             self.ctx["canary"] = "replayed"
+            self.ctx["canary_label"] = label
             auth = "forged"
         self.ctx["auth"] = auth
 
@@ -358,19 +365,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _decoy_api(self, route: str) -> Response:
         if self.ctx.get("canary") == "replayed":
             if route in ("/api/v1/users", "/api/v1/users/{id}"):
-                return Response(200, pages.fake_users(self.server.app.canary_id), JSON)
-            return _json(403, {"error": "insufficient_scope"})
+                return Response(200, pages.fake_users(self.server.app.persona), JSON)
+            return self._api_error(403, "scope")
         if self.headers.get("Authorization"):
-            return _json(401, {"error": "invalid_token"},
-                         [("WWW-Authenticate", 'Bearer error="invalid_token"')])
-        if route == "/graphql":
-            return _json(401, {"errors": [{"message": "Unauthorized"}]})
-        return _json(401, {"error": "missing_token"}, [("WWW-Authenticate", "Bearer")])
+            return self._api_error(401, "token", [("WWW-Authenticate", "Bearer")])
+        return self._api_error(401, "missing", [("WWW-Authenticate", "Bearer")])
 
     # -- operator login --------------------------------------------------------
     @property
     def is_tls(self) -> bool:
         return self.server.listener_name == "https"
+
+    def _cookies(self) -> Dict[str, str]:
+        p = self.server.app.persona
+        return parse_cookies(self.headers.get("Cookie"), (p.pre_cookie, p.session_cookie))
 
     def _cookie(self, name: str, value: str, max_age: int) -> Tuple[str, str]:
         return ("Set-Cookie", f"{name}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; "
@@ -381,11 +389,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         headers: List[Tuple[str, str]] = []
         if self.is_tls and app.auth is not None:
             pre = new_token()
-            headers.append(self._cookie(PRE_COOKIE, pre, 1800))
+            headers.append(self._cookie(app.persona.pre_cookie, pre, 1800))
             csrf = app.auth.csrf_for(pre)
         else:
             csrf = new_token()  # never valid: over plain HTTP nothing is accepted
-        return Response(status, site_pages.login(app.cfg.site_name, csrf, error, notice), HTML, headers)
+        return Response(status, site_pages.login(app.persona, csrf, error, notice), HTML, headers)
 
     def _login(self, method: str) -> Response:
         app = self.server.app
@@ -404,11 +412,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._login_page(401, True)
         auth = app.auth
         if auth.locked(ip):
-            return self._login_page(429, False, "Too many attempts. Try again later.")
-        cookies = parse_cookies(self.headers.get("Cookie"))
+            return self._login_page(429, False, site_pages.too_many(app.persona))
+        cookies = self._cookies()
         site = (self.headers.get("Sec-Fetch-Site") or "none").lower()
         if (fields is None or site not in ("same-origin", "none")
-                or not auth.csrf_ok(cookies.get(PRE_COOKIE), fields["csrf"])):
+                or not auth.csrf_ok(cookies.get(app.persona.pre_cookie), fields["csrf"])):
             auth.record_failed_form(ip)
             return self._login_page(401, True)
         outcome = auth.attempt(ip, fields["username"], fields["password"])
@@ -420,17 +428,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.ctx["actor"] = "op-" + hashlib.sha256(token.encode()).hexdigest()[:12]
             return Response(303, b"", TEXT, [
                 ("Location", "/console"),
-                self._cookie(SESSION_COOKIE, token, SESSION_ABSOLUTE_S),
-                self._cookie(PRE_COOKIE, "", 0)])
+                self._cookie(app.persona.session_cookie, token, SESSION_ABSOLUTE_S),
+                self._cookie(app.persona.pre_cookie, "", 0)])
         if outcome in ("locked", "busy"):
-            return self._login_page(429, False, "Too many attempts. Try again later.")
+            return self._login_page(429, False, site_pages.too_many(app.persona))
         return self._login_page(401, True)
 
     def _session(self) -> Optional[str]:
         app = self.server.app
         if not self.is_tls or app.auth is None:
             return None
-        token = parse_cookies(self.headers.get("Cookie")).get(SESSION_COOKIE)
+        token = self._cookies().get(app.persona.session_cookie)
         th = app.auth.session_valid(token, self.client_address[0])
         if th:
             self.ctx["operator"] = True
@@ -446,8 +454,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ).rstrip(b"=").decode("ascii")
 
     def _logout(self) -> Response:
+        app = self.server.app
         if not self.is_tls:
-            return _fixed(404, "Not found")
+            return self._error(404)
         th = self._session()
         if not th:
             return Response(303, b"", TEXT, [("Location", "/login")])
@@ -461,10 +470,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (ValueError, UnicodeDecodeError):
                 fields = None
         if not fields or not hmac.compare_digest(fields.get("csrf", ""), self._console_csrf(th)):
-            return _fixed(403, "Forbidden")
-        self.server.app.auth.end_session(th)
+            return self._error(403)
+        app.auth.end_session(th)
         return Response(303, b"", TEXT, [("Location", "/login"),
-                                         self._cookie(SESSION_COOKIE, "", 0)])
+                                         self._cookie(app.persona.session_cookie, "", 0)])
 
     # -- recording ------------------------------------------------------------
     def _headers_list(self) -> List[List[str]]:
@@ -473,11 +482,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if getattr(self, "headers", None) is None:
             return out
         for k, v in self.headers.items():
-            v = str(v)
-            if str(k).lower() == "cookie":  # session and login tokens never stored
-                v = _REDACT_COOKIES_RE.sub(r"\1redacted", v)
-            item = [str(k)[:256], v[:HEADER_VALUE_MAX]]
-            total += len(item[0]) + len(item[1])
+            item = [str(k)[:256], str(v)]  # clipped after masking (limit_headers)
+            total += len(item[0]) + min(len(item[1]), HEADER_VALUE_MAX)
             if total > HEADERS_TOTAL_MAX:
                 out.append(["x-honeypot-truncated", "1"])
                 break
@@ -494,4 +500,4 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             self.server.app.record_request(self)
         except Exception as exc:  # noqa: BLE001
-            print(f"record error: {exc!r}", file=sys.stderr)
+            print(f"record error: {type(exc).__name__}", file=sys.stderr)

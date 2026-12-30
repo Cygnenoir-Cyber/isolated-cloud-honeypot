@@ -48,11 +48,11 @@ def main() -> int:
         make(["--out", cred, "--username", "op-local",
               "--password-file", os.path.join(d, "operator-password.txt")])
     cfg = {
-        "site_name": "Acme Data Exchange", "target": "honeypot-local", "env": "dev",
+        "target": "honeypot-local", "env": "dev",
         "account_id": "000000000000", "region": "local-1", "instance_id": "local",
         "bind": "127.0.0.1", "http_port": args.http_port, "https_port": args.https_port,
         "tls_cert": cert, "tls_key": key, "db_path": os.path.join(d, "captures.db"),
-        "credential_path": cred, "canary_id": secrets.token_hex(6),
+        "credential_path": cred, "persona_seed": secrets.token_hex(12),
         "log_destination": args.destination, "regional_bucket": "regional-bucket",
         "central_account_id": "111111111111", "central_region": "local-2",
         "sink": "local", "local_dir": os.path.join(d, "out"), "batch_interval": 60,

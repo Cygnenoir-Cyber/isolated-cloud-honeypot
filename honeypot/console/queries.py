@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 RANGES: Dict[str, int] = {"1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 DEFAULT_RANGE = "24h"
-UA_CLASSES = ("ai_crawler", "ai_agent", "scanner", "crawler", "script", "browser", "none",
+UA_CLASSES = ("ai_crawler", "ai_agent", "scanner", "crawler", "script", "automation", "browser", "none",
               "unknown")
 BANDS = ("high", "medium", "low", "unknown")
 FILTER_KEYS = ("class", "status", "method", "band", "country")

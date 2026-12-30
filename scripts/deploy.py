@@ -28,6 +28,7 @@ import datetime
 import json
 import os
 import secrets
+import string
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,7 @@ from typing import Callable, List, Optional, Tuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _aws import Aws, AwsError, check_stack_name  # noqa: E402
 import build_lambda  # noqa: E402
+import clean_captures  # noqa: E402
 import geo_db  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -70,6 +72,8 @@ CredentialFn = Callable[[str, Optional[str]], None]
 GeoFn = Callable[[Aws, str, str, datetime.datetime], Tuple[str, str]]
 # build_intel_zip(out_dir) -> (path, sha256)
 LambdaFn = Callable[[str], Tuple[str, str]]
+# build_zip(name, out_dir) -> (path, sha256)
+ZipFn = Callable[[str, str], Tuple[str, str]]
 
 
 def say(msg: str) -> None:
@@ -138,7 +142,28 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    help="run without the offline location databases (no map, no locations)")
     a.add_argument("--no-abuseipdb", action="store_true",
                    help="do not create the AbuseIPDB lookup function")
+    a.add_argument("--no-selftest", action="store_true",
+                   help="do not create the hourly self-test function")
+    a.add_argument("--reporting", choices=("off", "dry-run", "on"),
+                   help="shared intelligence reports. off (the default) creates nothing; dry-run writes what "
+                        "would be sent to reports/preview/ in your own bucket. on is not available yet: it will "
+                        "be required once the platform is live")
+    a.add_argument("--old-captures", choices=("mask", "delete"), default="mask",
+                   help="capture files from before credentials were masked: rewrite them masked (default) "
+                        "or delete them")
     return ap.parse_args(argv)
+
+
+def new_sensor_id() -> str:
+    """Local until the platform hands out contributor ids."""
+    alphabet = string.ascii_lowercase + string.digits
+    return "cn-" + "".join(secrets.choice(alphabet) for _ in range(8)) + "-s01"
+
+
+def random_network() -> List[str]:
+    """A private /24 for a new VPC, so installs do not share an address range."""
+    net = f"10.{secrets.randbelow(256)}.{secrets.randbelow(256)}.0"
+    return [f"VpcCidr={net}/24", f"SubnetCidr={net}/{secrets.choice((25, 26, 27))}"]
 
 
 def setting_overrides(args: argparse.Namespace) -> List[str]:
@@ -153,8 +178,12 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
            credential_fn: CredentialFn = make_credential,
            now: Callable[[], datetime.datetime] = lambda: datetime.datetime.now(datetime.timezone.utc),
            geo_fn: GeoFn = geo_db.ensure_geo_dbs,
-           lambda_fn: LambdaFn = build_lambda.build_intel_zip) -> None:
+           lambda_fn: LambdaFn = build_lambda.build_intel_zip,
+           zip_fn: ZipFn = build_lambda.build_zip) -> None:
     check_stack_name(args.stack)
+    if args.reporting == "on":
+        raise AwsError("--reporting on is not available yet: the platform does not accept reports today. "
+                       "Use --reporting dry-run to see what would be sent")
     if args.password_file and os.path.exists(args.password_file):
         raise AwsError(f"{args.password_file} already exists; pick a new path")
     stack = args.stack
@@ -179,7 +208,7 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
 
     if not aws.stack_exists(stack):
         say("== creating the stack without an instance (bucket, VPC, flow logs)")
-        cfn_deploy([])
+        cfn_deploy(random_network())
     bucket = aws.stack_output(stack, "BucketName")
     if not bucket:
         raise AwsError("stack has no BucketName output")
@@ -188,7 +217,16 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
     if args.no_instance:
         say("== updating infrastructure only")
         cfn_deploy(["ReleaseKey=", "ReleaseSha256=", "CredentialKey="])
+        clean_captures.clean(aws, bucket, args.old_captures == "delete", say)
         return
+
+    def upload_zip(path: str, key: str) -> None:
+        if aws.ok("s3api", "head-object", "--bucket", bucket, "--key", key):
+            say(f"   already uploaded: {key}")
+        else:
+            aws.text("s3api", "put-object", "--bucket", bucket, "--key", key,
+                     "--body", path, "--content-type", "application/zip")
+            say(f"   uploaded {key}")
 
     say("== building the release bundle")
     bundle_path, release_sha = bundle_fn(args.wheels_dir)
@@ -222,13 +260,28 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
         say("== AbuseIPDB lookup function code")
         zip_path, zip_sha = lambda_fn(BUILD_DIR)
         intel_key = f"lambda/abuseipdb-intel-{zip_sha}.zip"
-        if aws.ok("s3api", "head-object", "--bucket", bucket, "--key", intel_key):
-            say(f"   already uploaded: {intel_key}")
-        else:
-            aws.text("s3api", "put-object", "--bucket", bucket, "--key", intel_key,
-                     "--body", zip_path, "--content-type", "application/zip")
-            say(f"   uploaded {intel_key}")
+        upload_zip(zip_path, intel_key)
         lookups.append(f"IntelCodeKey={intel_key}")
+
+    if args.no_selftest:
+        lookups.append("SelfTestCodeKey=")
+    else:
+        say("== self-test function code")
+        zip_path, zip_sha = zip_fn("selftest", BUILD_DIR)
+        upload_zip(zip_path, f"lambda/selftest-{zip_sha}.zip")
+        lookups.append(f"SelfTestCodeKey=lambda/selftest-{zip_sha}.zip")
+
+    if not aws.stack_param(stack, "SensorId"):
+        lookups.append("SensorId=" + new_sensor_id())
+    reporting = args.reporting or aws.stack_param(stack, "Reporting") or "off"
+    if reporting == "dry-run":
+        say("== reporting function code (dry-run: previews in your own bucket, nothing is sent)")
+        zip_path, zip_sha = zip_fn("report", BUILD_DIR)
+        upload_zip(zip_path, f"lambda/report-{zip_sha}.zip")
+        lookups += ["Reporting=dry-run", f"ReportCodeKey=lambda/report-{zip_sha}.zip"]
+    else:
+        say("== reporting is off: nothing is shared. Later versions will require it; see the README")
+        lookups += ["Reporting=off", "ReportCodeKey="]
 
     credential_key = aws.stack_param(stack, "CredentialKey")
     if args.rotate_password or not credential_key:
@@ -249,6 +302,11 @@ def deploy(args: argparse.Namespace, aws: Aws, bundle_fn: BundleFn = build_bundl
 
     say("== deploying (a changed release, credential or setting replaces the instance)")
     cfn_deploy(extra)
+
+    # After the old instance is gone: it could still write unmasked files.
+    say("== capture files from before credentials were masked")
+    if not clean_captures.clean(aws, bucket, args.old_captures == "delete", say):
+        say("   none")
 
     say("== outputs")
     aws.stream("cloudformation", "describe-stacks", "--stack-name", stack,

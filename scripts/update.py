@@ -69,7 +69,7 @@ def load_deploy_main(root: str) -> Callable[[List[str]], int]:
     scripts = os.path.join(root, "scripts")
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
-    for name in [n for n in sys.modules if n in ("_aws", "geo_db", "build_lambda", "build_bundle",
+    for name in [n for n in sys.modules if n in ("_aws", "geo_db", "build_lambda", "build_bundle", "clean_captures",
                                                  "make_credential", "deploy_script")]:
         del sys.modules[name]
     spec = importlib.util.spec_from_file_location("deploy_script", os.path.join(scripts, "deploy.py"))

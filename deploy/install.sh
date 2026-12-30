@@ -7,7 +7,23 @@
 set -euo pipefail
 
 : "${REGION:?}" "${ACCOUNT_ID:?}" "${BUCKET:?}" "${CRED_KEY:?}"
-: "${SITE_NAME:?}" "${APP_TARGET:?}" "${APP_ENV:?}" "${LOG_DESTINATION:?}"
+: "${APP_TARGET:?}" "${APP_ENV:?}" "${LOG_DESTINATION:?}"
+
+# Everything a visitor sees is generated from this seed. It is made here, so
+# no two installs look alike. Older stacks still pass the old fixed name.
+PERSONA_SEED=$(openssl rand -hex 16)
+SITE_NAME="${SITE_NAME:-}"
+if [ "$SITE_NAME" = "Acme Data Exchange" ]; then SITE_NAME=""; fi
+export PERSONA_SEED SITE_NAME
+
+# Only the honeypot listens on this host. The image starts an SSH server, and
+# the name resolver answers local-link queries; nobody uses either here.
+for unit in sshd.service sshd.socket; do
+  systemctl mask --now "$unit" 2>/dev/null || true
+done
+install -d -m 0755 /etc/systemd/resolved.conf.d
+printf '[Resolve]\nLLMNR=no\nMulticastDNS=no\n' > /etc/systemd/resolved.conf.d/90-honeypot.conf
+systemctl try-restart systemd-resolved.service 2>/dev/null || true
 
 APP=/opt/honeypot
 DATA=/var/lib/honeypot
@@ -47,9 +63,13 @@ if [ -n "${GEO_CITY_KEY:-}" ] && [ -n "${GEO_ASN_KEY:-}" ]; then
 fi
 export GEO_CITY_DB GEO_ASN_DB
 
+# A generic name and a random lifetime: the host name would give away the
+# private address, and a fixed lifetime would mark every install.
+CERT_NAME=$(PYTHONPATH="$APP" python3 -m honeypot.persona --cert-name "$PERSONA_SEED")
+CERT_DAYS=$((365 + RANDOM % 3000))
 # Self-signed P-256 certificate, made on this instance and never stored elsewhere.
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 397 \
-  -subj "/CN=$(hostname)" -keyout "$ETC/tls/key.pem" -out "$ETC/tls/cert.pem" 2>/dev/null
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days "$CERT_DAYS" \
+  -subj "/CN=$CERT_NAME" -keyout "$ETC/tls/key.pem" -out "$ETC/tls/cert.pem" 2>/dev/null
 chown root:honeypot "$ETC/tls/key.pem" "$ETC/tls/cert.pem"
 chmod 0440 "$ETC/tls/key.pem" "$ETC/tls/cert.pem"
 
@@ -58,7 +78,7 @@ INSTANCE_ID=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.
 export INSTANCE_ID
 
 python3 - "$ETC/config.json" <<'PY'
-import json, os, secrets, sys
+import json, os, sys
 env = os.environ
 cfg = {
     "site_name": env["SITE_NAME"],
@@ -74,7 +94,11 @@ cfg = {
     "tls_key": "/etc/honeypot/tls/key.pem",
     "db_path": "/var/lib/honeypot/captures.db",
     "credential_path": "/var/lib/honeypot/credential.json",
-    "canary_id": secrets.token_hex(6),
+    "persona_seed": env["PERSONA_SEED"],
+    "mask_key_path": "/var/lib/honeypot/mask.key",
+    "sensor_id": env.get("SENSOR_ID", ""),
+    "release_sha256": env.get("RELEASE_SHA256", ""),
+    "selftest_enabled": True,
     "log_destination": env["LOG_DESTINATION"],
     "regional_bucket": env["BUCKET"],
     "central_account_id": env.get("CENTRAL_ACCOUNT_ID", ""),
@@ -87,7 +111,9 @@ cfg = {
 with open(sys.argv[1], "w") as fh:
     json.dump(cfg, fh, indent=2)
 PY
-chmod 0644 "$ETC/config.json"
+# The seed gives away every planted secret: not for other users of the host.
+chown root:honeypot "$ETC/config.json"
+chmod 0640 "$ETC/config.json"
 PYTHONPATH="$APP/vendor:$APP" python3 -c 'import sys; from honeypot.config import Config; Config.load(sys.argv[1])' "$ETC/config.json"
 
 install -m 0644 "$APP/deploy/honeypot.service" /etc/systemd/system/honeypot.service

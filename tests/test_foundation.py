@@ -17,6 +17,7 @@ import pytest
 
 from honeypot import s3
 from honeypot.config import Config
+from honeypot.persona import Persona
 from honeypot.console import router
 from honeypot.handler import CONSOLE_CSP, SECURITY_HEADERS
 from honeypot.server import App, LocalBucket
@@ -135,7 +136,7 @@ def test_localbucket_roundtrip(tmp_path):
 
 def local_cfg(tmp_path, **kw):
     data = {"target": "honeypot-test", "account_id": "000000000000", "region": "eu-north-1",
-            "db_path": str(tmp_path / "c.db"), "credential_path": "", "canary_id": "c4n4ryC4n4ry",
+            "db_path": str(tmp_path / "c.db"), "credential_path": "", "persona_seed": "c4n4ryC4n4ry",
             "sink": "local", "local_dir": str(tmp_path / "out")}
     data.update(kw)
     return Config(data)
@@ -176,25 +177,28 @@ def test_config_lookup_fields(tmp_path):
     assert (cfg.geo_city_db, cfg.geo_asn_db, cfg.intel_enabled) == ("/g/c.mmdb", "/g/a.mmdb", True)
 
 
+NAMES = Persona("c4n4ryC4n4ry")  # the seed of the app fixture
+
+
 def session_cookie(resp):
     cookies = " ".join(v for k, v in resp.getheaders() if k == "Set-Cookie")
-    return re.search(r"__Host-sid=([^;]+)", cookies).group(1)
+    return re.search(re.escape(NAMES.session_cookie) + "=([^;]+)", cookies).group(1)
 
 
 def test_operator_requests_tagged_and_cookie_redacted(app, operator_secret, file_validator):  # noqa: F811
-    req(app, "GET", "/", headers={"Cookie": "__Host-sid=" + "A" * 43})  # a stranger
+    req(app, "GET", "/", headers={"Cookie": NAMES.session_cookie + "=" + "A" * 43})  # a stranger
     r, _ = login_session(app, operator_secret["password"])
     sid = session_cookie(r)
-    r, _ = req(app, "GET", "/console", headers={"Cookie": "theme=dark; __Host-sid=" + sid}, tls=True)
+    r, _ = req(app, "GET", "/console", headers={"Cookie": "theme=dark; " + NAMES.session_cookie + "=" + sid}, tls=True)
     assert r.status == 200
     got = rows(app)
     console = [x for x in got if x["route"] == "/console"][-1]
     assert console["operator"] == 1
     assert sid not in console["headers_json"]
-    assert "theme=dark; __Host-sid=redacted" in console["headers_json"]
+    assert "theme=dark; " + NAMES.session_cookie + "=masked:43:" in console["headers_json"]
     stranger, login = got[0], [x for x in got if x["route"] == "/login" and x["method"] == "POST"][0]
-    assert stranger["operator"] == 0 and "__Host-sid=redacted" in stranger["headers_json"]
-    assert "__Host-pre=redacted" in login["headers_json"] and login["body_sample"] is None
+    assert stranger["operator"] == 0 and NAMES.session_cookie + "=masked:43:" in stranger["headers_json"]
+    assert NAMES.pre_cookie + "=masked:43:" in login["headers_json"] and login["body_sample"] is None
     for x in got:
         assert sid not in (x["headers_json"] or "")
     files = flush_and_load(app)
@@ -207,26 +211,30 @@ def test_operator_requests_tagged_and_cookie_redacted(app, operator_secret, file
     assert home and "operator" not in home[0]["additionalEventData"]["cygne"]["tags"]
 
 
+def csp_parts(resp):
+    return set(resp.getheader("Content-Security-Policy").split("; "))
+
+
 def test_console_csp_only_on_console(app, operator_secret):  # noqa: F811
     r, _ = req(app, "GET", "/console", tls=True)  # no session: nothing different
-    assert r.status == 303 and r.getheader("Content-Security-Policy") == DEFAULT_CSP
+    assert r.status == 404 and csp_parts(r) == set(DEFAULT_CSP.split("; "))
     r, _ = login_session(app, operator_secret["password"])
     sid = session_cookie(r)
-    r, _ = req(app, "GET", "/console", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
+    r, _ = req(app, "GET", "/console", headers={"Cookie": NAMES.session_cookie + "=" + sid}, tls=True)
     assert r.status == 200 and r.getheader("Content-Security-Policy") == CONSOLE_CSP
-    r, _ = req(app, "GET", "/", headers={"Cookie": "__Host-sid=" + sid}, tls=True)
-    assert r.getheader("Content-Security-Policy") == DEFAULT_CSP
+    r, _ = req(app, "GET", "/", headers={"Cookie": NAMES.session_cookie + "=" + sid}, tls=True)
+    assert csp_parts(r) == set(DEFAULT_CSP.split("; "))
     r, _ = req(app, "GET", "/console/api/summary", tls=True)
-    assert r.status == 303 and r.getheader("Content-Security-Policy") == DEFAULT_CSP
+    assert r.status == 404 and csp_parts(r) == set(DEFAULT_CSP.split("; "))
     r, _ = req(app, "POST", "/console/api/summary", tls=True)
-    assert r.status == 303  # no 405: strangers learn nothing about console routes
+    assert r.status == 404  # no 405: strangers learn nothing about console routes
 
 
 def test_public_site_routes(app):  # noqa: F811
     for path in ("/", "/pricing", "/docs", "/status", "/login"):
         r, d = req(app, "GET", path)
-        assert r.status == 200 and d.startswith(b"<!doctype html>"), path
-    r, d = req(app, "GET", "/static/app.css")
+        assert r.status == 200 and d.lower().startswith(b"<!doctype html>"), path
+    r, d = req(app, "GET", app.persona.css_path)
     assert r.status == 200 and r.getheader("Content-Type").startswith("text/css")
     assert {x["route"] for x in rows(app)} >= {"/pricing", "/status"}
 

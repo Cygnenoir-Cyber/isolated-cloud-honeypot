@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import gzip
 import json
+import os
 import threading
 import time
 
@@ -68,11 +69,11 @@ def paths(store):
 
 def make_app(tmp_path, bucket=None, store=None):
     cfg = Config({
-        "site_name": "Acme Data Exchange", "target": "honeypot-test", "env": "test",
+        "target": "honeypot-test", "env": "test",
         "account_id": "000000000000", "region": "eu-north-1", "instance_id": "i-live",
         "bind": "127.0.0.1", "http_port": 0, "https_port": 0,
         "db_path": str(tmp_path / "captures.db"), "credential_path": "",
-        "canary_id": "c4n4ryC4n4ry", "log_destination": "regional", "regional_bucket": "regional",
+        "persona_seed": "c4n4ryC4n4ry", "log_destination": "regional", "regional_bucket": "regional",
         "sink": "local", "local_dir": str(tmp_path / "out"),
     })
     factory = (lambda name: bucket) if bucket is not None else None
@@ -274,3 +275,32 @@ def test_export_then_restore_roundtrip(tmp_path):
     assert r["id"] == 1000
     assert dst.add_request({"ts": now, "listener": "http", "src_ip": "x"}) == 1001
     assert restore_history(dst, b, 7 * DAY, 1000, now) == 0
+
+
+def test_old_files_are_masked_as_they_are_read(tmp_path):
+    b, s = FakeBucket(), Store(str(tmp_path / "a.db"))
+    pw = "hunter2-Tr0ub4dor"
+    old = req(NOW - 3600, "/login", body_sample="username=bob&password=" + pw)
+    old["headers"] = [["Cookie", "session=" + pw]]
+    key = put_file(b, "requests", NOW - 3600, [old])
+    assert restore_history(s, b, 7 * DAY, 1000, NOW) == 1
+    r = s.requests_after(0)[0]
+    assert pw.encode() not in r["body_sample"] and pw not in r["headers_json"]
+    assert b"username=bob&password=masked:" in r["body_sample"]
+    # the masked copy next to it is the one to read
+    s2 = Store(str(tmp_path / "b.db"))
+    got = b.get(key)
+    b.put(key.replace(".jsonl", ".m1.jsonl"), got[0])
+    assert restore_history(s2, b, 7 * DAY, 1000, NOW) == 1
+
+
+def test_database_from_before_masking_is_cleaned_once(tmp_path):
+    from honeypot.masking import Masker
+    path = str(tmp_path / "a.db")
+    s, pw = Store(path), "hunter2-Tr0ub4dor"
+    for i in range(3):
+        s.add_request({"ts": NOW + i, "listener": "http", "src_ip": "8.8.8.8", "path": "/x", "query": "password=" + pw})
+    m = Masker(b"k" * 32)
+    assert s.mask_stored(m) == 3 and s.mask_stored(m) == 0
+    for name in os.listdir(tmp_path):
+        assert pw.encode() not in open(tmp_path / name, "rb").read(), name
