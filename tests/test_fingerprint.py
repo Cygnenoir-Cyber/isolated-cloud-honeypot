@@ -71,7 +71,7 @@ def test_hand_built_vector_ja3_ja4():
     ch = fp.parse_client_hello(data)
     j3, j3h = fp.ja3(ch)
     assert j3 == "771,4865-49195,0-10-11-13-16-43,29-23,0"
-    assert j3h == hashlib.md5(j3.encode()).hexdigest()
+    assert j3h == hashlib.md5(j3.encode(), usedforsecurity=False).hexdigest()
     ja4 = fp.ja4(ch)
     b = hashlib.sha256(b"1301,c02b").hexdigest()[:12]
     c = hashlib.sha256(b"000a,000b,000d,002b_0403,0804").hexdigest()[:12]

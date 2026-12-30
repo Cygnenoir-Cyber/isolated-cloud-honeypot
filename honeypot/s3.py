@@ -162,7 +162,7 @@ class S3Bucket:
         path = uri_encode_path(key)
         headers = self.sign("PUT", path, "", body, {
             "x-amz-acl": "bucket-owner-full-control",
-            "content-md5": base64.b64encode(hashlib.md5(body).digest()).decode("ascii"),
+            "content-md5": base64.b64encode(hashlib.md5(body, usedforsecurity=False).digest()).decode("ascii"),
             "content-type": content_type,
             "content-length": str(len(body)),
         }, now)

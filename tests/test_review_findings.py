@@ -77,6 +77,22 @@ def test_forged_packets_do_not_fail_the_egress_check(st):  # noqa: F811
     assert bad == [] and state["egress_seen"] == at
 
 
+def test_probes_use_a_current_tls_version(st, app, monkeypatch):  # noqa: F811
+    import ssl
+    made = []
+    real = ssl.create_default_context
+
+    def permissive(*a, **k):  # a Python whose default still allows TLS 1.0
+        ctx = real(*a, **k)
+        ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        made.append(ctx)
+        return ctx
+
+    monkeypatch.setattr(st.ssl, "create_default_context", permissive)
+    assert st.send("127.0.0.1", st.PROBES[1], "m" * 32, "") == 404
+    assert made[0].minimum_version == ssl.TLSVersion.TLSv1_2
+
+
 def test_an_old_pass_does_not_last(app):  # noqa: F811
     sc = app.selfcheck
     sc.own = {}

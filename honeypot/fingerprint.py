@@ -108,7 +108,7 @@ def ja3(ch: ClientHello) -> Tuple[str, str]:
         return "-".join(str(v) for v in vals if not is_grease(v))
     s = ",".join([str(ch.legacy_version), j(ch.ciphers), j(ch.extensions),
                   j(ch.groups), j(ch.point_formats)])
-    return s, hashlib.md5(s.encode("ascii")).hexdigest()  # noqa: S324 - fingerprint, not security
+    return s, hashlib.md5(s.encode("ascii"), usedforsecurity=False).hexdigest()  # noqa: S324 - fingerprint, not security
 
 
 _JA4_VERSIONS = {0x0304: "13", 0x0303: "12", 0x0302: "11", 0x0301: "10", 0x0300: "s3"}
