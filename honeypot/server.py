@@ -73,7 +73,8 @@ class Listener(http.server.ThreadingHTTPServer):
         super().__init__(addr, Handler)
 
     def process_request(self, request, client_address) -> None:  # type: ignore[override]
-        if not self.slots.acquire(blocking=False):
+        # Taken without waiting and released when the connection ends, so not a `with`.
+        if not self.slots.acquire(blocking=False):  # pylint: disable=consider-using-with
             self.app.dropped_connections += 1
             self.shutdown_request(request)
             return
@@ -370,7 +371,7 @@ class App:
     def record_request(self, h: Handler) -> None:
         ctx = h.ctx
         tls = h.tls_info
-        raw_headers = h._headers_list()
+        raw_headers = h.headers_list()
         names = [n for n, _ in raw_headers]
         hdr = getattr(h, "headers", None)
         route = ctx.get("route") or "/{malformed}"

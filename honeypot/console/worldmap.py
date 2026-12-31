@@ -239,14 +239,12 @@ def render(points: Iterable[dict[str, Any]], honeypot_region: str) -> str:
     if hp is not None:
         hx, hy = hp
         label = "honeypot, " + region
+        label_x, anchor = (hx + 14, "start") if hx < 1200 else (hx - 14, "end")
         out.append(
-            '<g class="hp"><title>{}</title>'
-            '<circle class="pulse" cx="{}" cy="{}" r="11" fill="none" stroke="{}" '
-            'stroke-width="2"/><circle cx="{}" cy="{}" r="6" fill="{}"/></g>'
-            '<text class="hp-label" x="{}" y="{}" text-anchor="{}" fill="{}" font-size="18" '
-            'font-weight="600">{}</text>'.format(
-                _esc(label), _num(hx), _num(hy), HONEYPOT_COLOUR, _num(hx), _num(hy),
-                HONEYPOT_COLOUR, _num(hx + 14 if hx < 1200 else hx - 14), _num(hy + 26),
-                "start" if hx < 1200 else "end", HONEYPOT_COLOUR, _esc(label)))
+            f'<g class="hp"><title>{_esc(label)}</title>'
+            f'<circle class="pulse" cx="{_num(hx)}" cy="{_num(hy)}" r="11" fill="none" stroke="{HONEYPOT_COLOUR}" '
+            f'stroke-width="2"/><circle cx="{_num(hx)}" cy="{_num(hy)}" r="6" fill="{HONEYPOT_COLOUR}"/></g>'
+            f'<text class="hp-label" x="{_num(label_x)}" y="{_num(hy + 26)}" text-anchor="{anchor}" '
+            f'fill="{HONEYPOT_COLOUR}" font-size="18" font-weight="600">{_esc(label)}</text>')
     out.append("</svg>")
     return "".join(out)

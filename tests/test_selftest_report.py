@@ -420,7 +420,8 @@ def test_report_zip_runs_alone(tmp_path):
     import build_lambda
     path, sha = build_lambda.build_zip("report", str(tmp_path))
     assert build_lambda.build_zip("report", str(tmp_path / "b"))[1] == sha
-    zipfile.ZipFile(path).extractall(tmp_path / "x")
+    with zipfile.ZipFile(path) as z:
+        z.extractall(tmp_path / "x")
     p = subprocess.run(
         [
             sys.executable,

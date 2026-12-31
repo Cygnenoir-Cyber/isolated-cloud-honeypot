@@ -153,7 +153,8 @@ class OperatorAuth:
         parse_login_body."""
         if self.locked(ip):
             return "locked"
-        if not self._verify_slot.acquire(blocking=False):
+        # Taken without waiting, which `with` cannot do; released below.
+        if not self._verify_slot.acquire(blocking=False):  # pylint: disable=consider-using-with
             return "busy"
         try:
             user_ok = hmac.compare_digest(username.encode("ascii"), self.username.encode("ascii"))
