@@ -118,7 +118,7 @@ class IdentityFilter:
                 loose |= {n, quote(n, safe=""), n.replace(" ", "+"), html.escape(n), raw.hex(),
                           "".join(f"%{b:02x}" for b in raw), "".join(f"\\x{b:02x}" for b in raw),
                           ",".join(str(b) for b in raw)}
-                for form in {n, n.lower(), n.upper()}:
+                for form in (n, n.lower(), n.upper()):
                     exact |= _base64_forms(form.encode("utf-8"))
         pick = lambda forms: "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)  # noqa: E731
                                       if len(f) >= MIN_LEN) or r"(?!)"

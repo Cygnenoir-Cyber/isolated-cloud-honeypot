@@ -12,6 +12,7 @@ looked up under the IPv4 text, and an IP profile covers both spellings.
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -166,7 +167,7 @@ def _shape(row: dict[str, Any]) -> dict[str, Any]:
 
 def _check_window(since: float, until: float) -> tuple[float, float]:
     since, until = float(since), float(until)
-    if not until > since:  # also catches NaN
+    if math.isnan(since) or math.isnan(until) or until <= since:
         raise ValueError("bad window")
     return since, until
 

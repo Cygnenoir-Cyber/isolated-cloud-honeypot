@@ -269,7 +269,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         allow = ", ".join(methods + (("HEAD",) if "GET" in methods else ()))
         return self._error(405, [("Allow", allow)])
 
-    def _unmatched(self, method: str) -> Response:
+    def unmatched(self, method: str) -> Response:
         """What any path that does not exist answers."""
         return self._error(404) if method in UNMATCHED_METHODS else self._not_allowed(UNMATCHED_METHODS)
 
@@ -432,7 +432,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._login_page(429, False, site_pages.too_many(app.persona))
         return self._login_page(401, True)
 
-    def _session(self) -> str | None:
+    def session(self) -> str | None:
         app = self.server.app
         if not self.is_tls or app.auth is None:
             return None
@@ -445,7 +445,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.ctx["actor"] = "op-" + th[:12]
         return th
 
-    def _console_csrf(self, th: str) -> str:
+    def console_csrf(self, th: str) -> str:
         key = self.server.app.auth.csrf_key
         return base64.urlsafe_b64encode(
             hmac.new(key, b"console:" + th.encode("ascii"), hashlib.sha256).digest()
@@ -455,7 +455,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         app = self.server.app
         if not self.is_tls:
             return self._error(404)
-        th = self._session()
+        th = self.session()
         if not th:
             return Response(303, b"", TEXT, [("Location", "/login")])
         fields = None
@@ -467,14 +467,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                         max_num_fields=1))
             except (ValueError, UnicodeDecodeError):
                 fields = None
-        if not fields or not hmac.compare_digest(fields.get("csrf", ""), self._console_csrf(th)):
+        if not fields or not hmac.compare_digest(fields.get("csrf", ""), self.console_csrf(th)):
             return self._error(403)
         app.auth.end_session(th)
         return Response(303, b"", TEXT, [("Location", "/login"),
                                          self._cookie(app.persona.session_cookie, "", 0)])
 
     # -- recording ------------------------------------------------------------
-    def _headers_list(self) -> list[list[str]]:
+    def headers_list(self) -> list[list[str]]:
         out: list[list[str]] = []
         total = 0
         if getattr(self, "headers", None) is None:

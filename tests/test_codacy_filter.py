@@ -55,6 +55,14 @@ def test_repeats_of_other_analysers_are_emptied_but_still_uploaded(cs):
     assert kept(cs, "Pylintpython3", result("Unused import os")) == ["Unused import os"]
 
 
+def test_task_lists_are_not_undefined_links(cs):
+    text = "[no-undefined-references] Found reference to undefined definition"
+    for path in (".github/pull_request_template.md", "docs/superpowers/plans/x.md"):
+        assert kept(cs, "Remark-lint", result(text, path)) == []
+    for path in ("README.md", "docs/deploy.md"):
+        assert kept(cs, "Remark-lint", result(text, path)) == [text]
+
+
 def test_real_pylint_and_ruff_findings_stay(cs):
     real = ["Undefined variable 'x'", "Unused variable 'key'", "Dangerous default value [] as argument",
             "Consider explicitly re-raising using 'raise X from exc'",

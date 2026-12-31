@@ -242,12 +242,12 @@ def dispatch(handler: Any, route: str, method: str) -> Any:
 
     not_found = plain(404, "Not found")
     if not handler.is_tls:
-        return handler._unmatched(method)
-    th = handler._session()
+        return handler.unmatched(method)
+    th = handler.session()
     if not th:
         # Strangers get exactly what any unknown path gets, whatever the
         # method, so nothing hints that a console exists.
-        return handler._unmatched(method)
+        return handler.unmatched(method)
     if route not in METHODS or method not in METHODS[route]:  # /console/{unmatched}
         return not_found
 
@@ -283,7 +283,7 @@ def dispatch(handler: Any, route: str, method: str) -> Any:
         return plain(400, "Bad request")
 
     from . import pages
-    csrf = handler._console_csrf(th)
+    csrf = handler.console_csrf(th)
     now = time.time()
     ctx = pages.PageCtx(app, csrf, params, now)
     try:

@@ -28,7 +28,7 @@ for _p in (ROOT, os.path.dirname(os.path.abspath(__file__))):
 from _aws import Aws, AwsError, check_stack_name  # noqa: E402
 
 from honeypot.masking import Masker  # noqa: E402
-from honeypot.restore import KEY_RE, MASKED_SUFFIX, _row_from_export, masked_key  # noqa: E402
+from honeypot.restore import KEY_RE, MASKED_SUFFIX, masked_key, row_from_export  # noqa: E402
 from honeypot.store import export_lines  # noqa: E402
 
 PREFIX = "captures/"
@@ -51,7 +51,7 @@ def mask_file(body: bytes, kind: str, masker: Masker) -> tuple[bytes, int]:
         if not line.strip():
             continue
         try:
-            rows.append(masker.row(_row_from_export(json.loads(line))))
+            rows.append(masker.row(row_from_export(json.loads(line))))
         except (ValueError, TypeError, AttributeError):
             bad += 1
     text = "".join(x + "\n" for x in export_lines(rows, kind))

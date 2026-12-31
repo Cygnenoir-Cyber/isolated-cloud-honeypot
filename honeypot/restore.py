@@ -48,7 +48,7 @@ def _warn(msg: str) -> None:
     print("restore: " + msg, file=sys.stderr)
 
 
-def _row_from_export(rec: dict[str, Any]) -> dict[str, Any]:
+def row_from_export(rec: dict[str, Any]) -> dict[str, Any]:
     """Inverse of store.row_to_export."""
     row = {k: v for k, v in rec.items() if k not in DROP_FIELDS}
     if "headers" in rec and "headers_json" not in rec:
@@ -181,7 +181,7 @@ def restore_history(store: Any, bucket: Any, max_age_s: float, max_rows: int, no
                 if store.get_meta("restored:" + key) is not None:
                     continue
                 recs = _read(bucket, key)
-            rows = [_row_from_export(r) for r in recs if _usable(r, kind, cutoff)]
+            rows = [row_from_export(r) for r in recs if _usable(r, kind, cutoff)]
             if kind == "requests" and not key.endswith(MASKED_SUFFIX):
                 rows = [masker.row(r) for r in rows]
             rows.sort(key=lambda r: float(r["ts"]))

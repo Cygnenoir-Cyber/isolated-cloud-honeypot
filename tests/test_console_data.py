@@ -406,3 +406,10 @@ def test_worldmap_clean_strips_characters_invalid_in_xml():
     assert worldmap._clean(bad) == "?" * len(bad)
     keep = "Tab\there\nline\r S\u00e3o Paulo \u6771\u4eac ~ A-z"
     assert worldmap._clean(keep) == keep
+
+
+@pytest.mark.parametrize(("since", "until"), [(float("nan"), 1), (1, float("nan")), (2, 1), (1, 1)])
+def test_bad_time_windows_are_refused(since, until):
+    with pytest.raises(ValueError, match="bad window"):
+        queries._check_window(since, until)
+    assert queries._check_window(1, 2) == (1.0, 2.0)

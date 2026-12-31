@@ -279,7 +279,7 @@ def handler(event_, context):
                 if checks.public_source(rec.get("src_ip")) and rec.get("src_port"):
                     add_rollup(state, rec, [])
                 continue
-            row = restore._row_from_export(rec)
+            row = restore.row_from_export(rec)
             why = skip_reason(row, rs, now)
             if why:
                 if why != "not_a_visitor":

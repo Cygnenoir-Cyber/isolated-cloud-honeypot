@@ -168,10 +168,10 @@ class SelfCheck:
             "started": app.started, "release": app.cfg.release_sha256, "rules": app.rules.version,
             "checks": self.own, "unverified": self.unverified, "last_pass": self.last_pass,
             "held": dict(app.store.held_counts()), "operators": sorted(app.store.operator_ips()),
-            "identity": sorted(v for v in {app.persona.site, app.persona.brand, app.persona.slug,
-                                           app.persona.cert_name,
-                                           socket.gethostname(), app.cfg.instance_id, app.cfg.account_id,
-                                           app.cfg.regional_bucket} if v),
+            "identity": sorted({app.persona.site, app.persona.brand, app.persona.slug,
+                                app.persona.cert_name,
+                                socket.gethostname(), app.cfg.instance_id, app.cfg.account_id,
+                                app.cfg.regional_bucket} - {None, ""}),
         }
         app.bucket.put(f"{STATUS_PREFIX}{app.cfg.instance_id}.json", json.dumps(doc, sort_keys=True).encode("utf-8"),
                        "application/json")

@@ -117,7 +117,7 @@ class _Decoder:
 
 class Reader:
     def __init__(self, path: str) -> None:
-        self._file = open(path, "rb")  # noqa: SIM115 - closed by close()
+        self._file = open(path, "rb")  # noqa: SIM115 - closed by close()  # pylint: disable=consider-using-with
         try:
             self._buf = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
         except (ValueError, OSError) as exc:

@@ -5,6 +5,7 @@
  * IP profile panel from /console/api/ip/<ip> on row click; refreshes the stat
  * cards from /console/api/summary every 60 s. Every page works without it.
  */
+/* jshint esversion: 11 */
 (() => {
   "use strict";
 
@@ -78,7 +79,7 @@
     if (!Number.isFinite(t)) { return ""; }
     var d = new Date(t * 1000);
     var clock = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
-    if (Math.floor(t / 86400) === Math.floor(Date.now() / 86400000)) { return clock; }
+    if (Math.floor(t / 86400) === Math.floor(Date.now() / 1000 / 86400)) { return clock; }
     return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${clock}`;
   }
 
